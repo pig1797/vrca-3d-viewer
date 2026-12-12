@@ -62,6 +62,54 @@ fn run_cli(args: &[String]) -> i32 {
             println!("[OK] Pure Rust UnityFS + Mesh + Texture2D + WebGL2 viewer ready.");
             0
         }
+        "--inspect-wheel" => {
+            let Some(p) = args.get(1) else {
+                eprintln!("Usage: --inspect-wheel <path.vrca>");
+                return 2;
+            };
+            match scene_extract::extract_avatar_scene(Path::new(p)) {
+                Ok(scene) => {
+                    if let Some(w) = &scene.wheel {
+                        println!(
+                            "ROOT_MENU={} MENUS={} PARAMS={} FX_LAYERS={}",
+                            w.root_menu_id,
+                            w.menus.len(),
+                            w.params.len(),
+                            w.fx_layers.len()
+                        );
+                        // Collect all distinct user parameters driving mesh-writing FX layers
+                        let mut p_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+                        for l in &w.fx_layers {
+                            let drives = l.states.iter().any(|s| !s.active_writes.is_empty() || !s.blend_writes.is_empty());
+                            if !drives { continue; }
+                            let mut seen = std::collections::HashSet::new();
+                            for tr in &l.any_transitions {
+                                for c in &tr.conds { seen.insert(c.param.clone()); }
+                            }
+                            for st in &l.states {
+                                for tr in &st.transitions {
+                                    for c in &tr.conds { seen.insert(c.param.clone()); }
+                                }
+                            }
+                            for name in seen {
+                                *p_counts.entry(name).or_default() += 1;
+                            }
+                        }
+                        println!("FX_MESH_DRIVING_PARAMS={}", p_counts.len());
+                        for (k, v) in p_counts.iter().take(20) {
+                            println!("  param='{}' layers={}", k, v);
+                        }
+                    } else {
+                        println!("NO_WHEEL");
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("[ERR] {e}");
+                    1
+                }
+            }
+        }
         "--inspect" => {
             let Some(p) = args.get(1) else {
                 eprintln!("Usage: --inspect <path.vrca>");

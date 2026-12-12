@@ -173,6 +173,20 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 }
 .wheel-radial-bar.show { display: flex; }
 .wheel-radial-bar input[type=range] { flex: 1; accent-color: #22d3ee; }
+.fx-direct-list {
+  width: 100%; max-height: 290px; overflow-y: auto; display: none; flex-direction: column; gap: 6px;
+}
+.fx-direct-list.show { display: flex; }
+.fx-param-card {
+  background: rgba(20,27,40,.85); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+}
+.fx-param-name { font-size: 11.5px; font-weight: 600; color: #e2e8f0; margin-bottom: 5px; word-break: break-all; }
+.fx-param-vals { display: flex; flex-wrap: wrap; gap: 4px; }
+.fx-val-btn {
+  padding: 2px 8px; font-size: 11px; border-radius: 5px; background: var(--bg);
+  border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+}
+.fx-val-btn.on { background: rgba(6,182,212,.28); border-color: #22d3ee; color: #fff; font-weight: 700; }
 
 .tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--border); }
 .tab-btn {
@@ -288,11 +302,21 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       <div class="wheel-overlay" id="wheelOverlay">
         <div class="wheel-head">
           <span class="wheel-crumb" id="wheelCrumb">Expression Menu</span>
+          <button id="btnWheelTabPie" class="toggled" style="padding:2px 7px;font-size:11px">轮盘</button>
+          <button id="btnWheelTabFx" style="padding:2px 7px;font-size:11px">直控</button>
           <button id="btnWheelReset" style="padding:2px 7px;font-size:11px">重置</button>
           <button id="btnWheelClose" style="padding:2px 7px;font-size:11px">✕</button>
         </div>
+        <div style="width:100%;display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--muted)">
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="chkBypassGate" checked style="accent-color:#22d3ee" />
+            <span>预览直通（忽略锁/隐藏门禁）</span>
+          </label>
+          <span id="fxDirectCount"></span>
+        </div>
         <svg class="wheel-svg" id="wheelSvg" viewBox="-150 -150 300 300"></svg>
-        <div id="wheelStatus" style="font-size:11px;color:var(--muted);width:100%;text-align:center;min-height:15px"></div>
+        <div class="fx-direct-list" id="fxDirectList"></div>
+        <div id="wheelStatus" style="font-size:11px;color:var(--cyan);width:100%;text-align:center;min-height:15px"></div>
         <div class="wheel-radial-bar" id="wheelRadialBar">
           <span id="wheelRadialName" style="max-width:95px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
           <input type="range" id="wheelRadialInput" min="0" max="1" step="0.01" value="0" />
@@ -845,12 +869,35 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 
   // VRChat Radial Wheel + FX Evaluator
   let wheelOpen = false;
+  let wheelTab = "pie"; // pie | fx
+  let bypassHiddenGates = true;
   let wheelMenuMap = new Map();
+  let wheelMenuParamSet = new Set();
+  let wheelFxDirectParams = [];
   let wheelTexUrlMap = new Map();
   let wheelStack = [];
   let wheelParams = {};
   let wheelLayerStates = [];
   let activeRadialParam = "";
+
+  function setWheelTab(tab) {
+    wheelTab = tab;
+    document.getElementById("btnWheelTabPie").classList.toggle("toggled", tab === "pie");
+    document.getElementById("btnWheelTabFx").classList.toggle("toggled", tab === "fx");
+    document.getElementById("wheelSvg").style.display = tab === "pie" ? "block" : "none";
+    document.getElementById("fxDirectList").classList.toggle("show", tab === "fx");
+    if (tab === "fx") renderFxDirectList();
+    else renderWheel();
+  }
+  document.getElementById("btnWheelTabPie").onclick = () => setWheelTab("pie");
+  document.getElementById("btnWheelTabFx").onclick = () => setWheelTab("fx");
+  document.getElementById("chkBypassGate").onchange = e => {
+    bypassHiddenGates = !!e.target.checked;
+    evalFxAndApply();
+    renderWheel();
+    if (wheelTab === "fx") renderFxDirectList();
+    renderMeshList();
+  };
 
   function toggleWheel(force) {
     if (!scene || !scene.wheel) {
@@ -860,7 +907,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     wheelOpen = typeof force === "boolean" ? force : !wheelOpen;
     document.getElementById("wheelOverlay").classList.toggle("show", wheelOpen);
     document.getElementById("btnWheel").classList.toggle("toggled", wheelOpen);
-    if (wheelOpen) renderWheel();
+    if (wheelOpen) {
+      if (wheelTab === "fx") renderFxDirectList();
+      else renderWheel();
+    }
   }
   document.getElementById("btnWheel").onclick = () => toggleWheel();
   document.getElementById("btnWheelClose").onclick = () => toggleWheel(false);
@@ -869,6 +919,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     initWheelState(scene);
     evalFxAndApply();
     renderWheel();
+    if (wheelTab === "fx") renderFxDirectList();
     renderMeshList();
     toast("已重置轮盘参数为默认值");
   };
@@ -887,6 +938,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 
   function initWheelState(sc) {
     wheelMenuMap = new Map();
+    wheelMenuParamSet = new Set();
+    wheelFxDirectParams = [];
     wheelTexUrlMap = new Map();
     wheelStack = [];
     wheelParams = {};
@@ -900,17 +953,61 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       toggleWheel(false);
       return;
     }
-    for (const m of (sc.wheel.menus || [])) wheelMenuMap.set(m.id, m);
+    for (const m of (sc.wheel.menus || [])) {
+      wheelMenuMap.set(m.id, m);
+      for (const c of (m.controls || [])) {
+        if (c.parameter) wheelMenuParamSet.add(c.parameter);
+        for (const sp of (c.sub_parameters || [])) if (sp) wheelMenuParamSet.add(sp);
+      }
+    }
     for (const p of (sc.wheel.params || [])) wheelParams[p.name] = p.default_value;
     if (sc.wheel.root_menu_id && wheelMenuMap.has(sc.wheel.root_menu_id)) {
       wheelStack = [sc.wheel.root_menu_id];
     }
     wheelLayerStates = (sc.wheel.fx_layers || []).map(l => l.default_state || 0);
+
+    // Collect every FX parameter that drives mesh visibility (for Direct FX tab)
+    const pVals = new Map();
+    const recordCond = (c) => {
+      if (!c.param) return;
+      if (!pVals.has(c.param)) pVals.set(c.param, new Set([0, 1]));
+      if (c.mode === 6 || c.mode === 7) pVals.get(c.param).add(Math.round(c.threshold));
+    };
+    for (const l of (sc.wheel.fx_layers || [])) {
+      const drivesMesh = (l.states || []).some(s => (s.active_writes && s.active_writes.length) || (s.blend_writes && s.blend_writes.length));
+      if (!drivesMesh) continue;
+      for (const tr of (l.any_transitions || [])) for (const c of tr.conds) recordCond(c);
+      for (const st of (l.states || [])) {
+        for (const tr of (st.transitions || [])) for (const c of tr.conds) recordCond(c);
+        for (const bw of (st.blend_writes || [])) {
+          if (bw.param) {
+            if (!pVals.has(bw.param)) pVals.set(bw.param, new Set([0, 1]));
+            if (bw.threshold != null) pVals.get(bw.param).add(Math.round(bw.threshold));
+          }
+        }
+      }
+    }
+    // Filter out obvious internal-only gate params that appear on >12 layers with identical IfNot
+    const layerUseCount = new Map();
+    for (const l of (sc.wheel.fx_layers || [])) {
+      const seen = new Set();
+      for (const tr of (l.any_transitions || [])) for (const c of tr.conds) seen.add(c.param);
+      for (const st of (l.states || [])) for (const tr of (st.transitions || [])) for (const c of tr.conds) seen.add(c.param);
+      for (const p of seen) layerUseCount.set(p, (layerUseCount.get(p) || 0) + 1);
+    }
+    wheelFxDirectParams = Array.from(pVals.entries())
+      .filter(([name]) => !(layerUseCount.get(name) > 10 && !wheelMenuParamSet.has(name)))
+      .map(([name, set]) => ({ name, vals: Array.from(set).sort((a, b) => a - b).slice(0, 12) }))
+      .sort((a, b) => b.vals.length - a.vals.length || a.name.localeCompare(b.name));
+    for (const p of wheelFxDirectParams) wheelMenuParamSet.add(p.name);
+    document.getElementById("fxDirectCount").textContent = wheelFxDirectParams.length + " FX";
   }
 
-  function checkFxCond(c) {
+  function checkFxCond(c, hasUserParamInTrans) {
+    if (bypassHiddenGates && hasUserParamInTrans && !wheelMenuParamSet.has(c.param)) {
+      return true;
+    }
     const v = wheelParams[c.param] != null ? wheelParams[c.param] : 0;
-    // Unity AnimatorConditionMode: 1=If, 2=IfNot, 3=Greater, 4=Less, 6=Equals, 7=NotEqual
     if (c.mode === 1) return v >= 0.5;
     if (c.mode === 2) return v < 0.5;
     if (c.mode === 3) return v > c.threshold;
@@ -919,6 +1016,38 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     if (c.mode === 7) return Math.abs(v - c.threshold) >= 0.01;
     return false;
   }
+
+  function matchConds(conds) {
+    if (!conds || !conds.length) return true;
+    const hasUser = conds.some(c => wheelMenuParamSet.has(c.param));
+    return conds.every(c => checkFxCond(c, hasUser));
+  }
+
+  function renderFxDirectList() {
+    const el = document.getElementById("fxDirectList");
+    if (!wheelFxDirectParams.length) {
+      el.innerHTML = '<div style="color:var(--muted);padding:10px;text-align:center">未检测到控制网格显隐的 FX 参数。</div>';
+      return;
+    }
+    el.innerHTML = wheelFxDirectParams.map((p, pi) => {
+      const cur = wheelParams[p.name] != null ? wheelParams[p.name] : 0;
+      const btns = p.vals.map(v => {
+        const on = Math.abs(cur - v) < 0.05;
+        const lbl = (p.vals.length === 2 && p.vals[0] === 0 && p.vals[1] === 1) ? (v === 1 ? "开" : "关") : String(v);
+        return '<button class="fx-val-btn' + (on ? ' on' : '') + '" onclick="window.__fxSet(' + pi + ',' + v + ')">' + lbl + '</button>';
+      }).join("");
+      return '<div class="fx-param-card"><div class="fx-param-name">' + esc(p.name) + '</div><div class="fx-param-vals">' + btns + '</div></div>';
+    }).join("");
+  }
+  window.__fxSet = (pi, val) => {
+    const p = wheelFxDirectParams[pi];
+    if (!p) return;
+    wheelParams[p.name] = val;
+    const changed = evalFxAndApply();
+    renderFxDirectList();
+    renderMeshList();
+    document.getElementById("wheelStatus").textContent = p.name + " = " + val + (changed > 0 ? (" · 已切换 " + changed + " 个网格") : " · 参数已更新");
+  };
 
   function evalFxAndApply() {
     if (!scene || !scene.wheel) return 0;
@@ -936,11 +1065,11 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         for (let step = 0; step < 8; step++) {
           let next = -1;
           for (const tr of (layer.any_transitions || [])) {
-            if (tr.dest !== cur && tr.conds.length > 0 && tr.conds.every(checkFxCond)) { next = tr.dest; break; }
+            if (tr.dest !== cur && tr.conds.length > 0 && matchConds(tr.conds)) { next = tr.dest; break; }
           }
           if (next < 0 && layer.states[cur]) {
             for (const tr of (layer.states[cur].transitions || [])) {
-              if (tr.conds.length === 0 || tr.conds.every(checkFxCond)) {
+              if (tr.conds.length === 0 || matchConds(tr.conds)) {
                 if (tr.dest !== cur) { next = tr.dest; break; }
               }
             }
@@ -1062,7 +1191,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       const cx = Math.cos(am) * midR;
       const cy = Math.sin(am) * midR;
       const iconUrl = c.icon_id ? wheelTexUrlMap.get(c.icon_id) : "";
-      const label = (c.name || "Item").replace(/<[^>]*>/g, "").slice(0, 10) + (isSub ? " ›" : "");
+      const label = (c.name || c.parameter || "Item").replace(/<[^>]*>/g, "").slice(0, 10) + (isSub ? " ›" : "");
 
       out += `<g class="wheel-slice" data-wheel-act="slice" data-idx="${i}">`;
       out += `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${isOn ? 2.0 : 1}"/>`;

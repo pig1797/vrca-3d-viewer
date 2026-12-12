@@ -1603,7 +1603,7 @@ fn build_wheel_payload(
         .collect();
     menus.sort_by(|a, b| a.id.cmp(&b.id));
 
-    let params: Vec<WheelParamPayload> = vm
+    let mut params: Vec<WheelParamPayload> = vm
         .expr_params
         .iter()
         .map(|p| WheelParamPayload {
@@ -1612,6 +1612,21 @@ fn build_wheel_payload(
             default_value: p.default_value,
         })
         .collect();
+    let mut known_params: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+    for ctrl in &vm.controllers {
+        if !ctrl.is_active_playable {
+            continue;
+        }
+        for (pname, (_ptype, def_v)) in &ctrl.param_defaults {
+            if !pname.is_empty() && known_params.insert(pname.clone()) {
+                params.push(WheelParamPayload {
+                    name: pname.clone(),
+                    value_type: 1,
+                    default_value: *def_v,
+                });
+            }
+        }
+    }
 
     // Map hierarchy path_hash -> subtree mesh indices
     let mut hash_to_meshes: HashMap<u32, Vec<usize>> = HashMap::new();
@@ -1642,29 +1657,33 @@ fn build_wheel_payload(
             let mut states_out = Vec::with_capacity(mach.states.len());
             for st in &mach.states {
                 let mut writes_map: HashMap<usize, bool> = HashMap::new();
+                let mut explicit_active: HashSet<usize> = HashSet::new();
                 // Group anim_writes by clip_path_id for BlendTree clip mapping
                 let mut clip_writes_by_idx: HashMap<usize, HashMap<usize, bool>> = HashMap::new();
                 for aw in &st.anim_writes {
-                    let is_vis_attr = aw.attribute_name == "m_IsActive"
-                        || aw.attribute_name == "m_Enabled"
-                        || aw.attribute_name == "m_LocalScale";
-                    if !is_vis_attr {
+                    let is_active_attr = aw.attribute_name == "m_IsActive" || aw.attribute_name == "m_Enabled";
+                    let is_scale_attr = aw.attribute_name == "m_LocalScale";
+                    if !is_active_attr && !is_scale_attr {
                         continue;
                     }
                     let Some(ms) = hash_to_meshes.get(&aw.path_hash) else {
                         continue;
                     };
-                    let val = if aw.attribute_name == "m_LocalScale" {
+                    let val = if is_scale_attr {
                         aw.last_value.abs() > 0.01
                     } else {
                         aw.last_value >= 0.5
                     };
                     if st.blend_reads.is_empty() {
                         for &mi in ms {
-                            writes_map.insert(mi, val);
+                            if is_active_attr {
+                                explicit_active.insert(mi);
+                                writes_map.insert(mi, val);
+                            } else if !explicit_active.contains(&mi) && !val {
+                                writes_map.insert(mi, false);
+                            }
                         }
                     } else {
-                        // Also record per-clip writes for BlendTree evaluation
                         let cidx = st
                             .clip_indices
                             .iter()
@@ -1672,7 +1691,9 @@ fn build_wheel_payload(
                             .unwrap_or(0);
                         let entry = clip_writes_by_idx.entry(cidx).or_default();
                         for &mi in ms {
-                            entry.insert(mi, val);
+                            if is_active_attr || !val {
+                                entry.insert(mi, val);
+                            }
                         }
                     }
                     has_any_effect = true;
