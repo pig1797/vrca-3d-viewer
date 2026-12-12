@@ -16,7 +16,10 @@
 
 **原作者：眠川 (Mianchuan) · 开源协议：AGPL-3.0-only**
 
-一款 **仅 1.44 MB、纯 Rust + WebView2 + WebGL2、100% 离线单文件** 的 VRChat `.vrca` 模型 3D 预览、贴图导出与性能体检工具。
+> [!NOTE]
+> **说明**：本项目目前只是随手改着玩的早期实验版，着色渲染、透明/法线细节与轮盘 FX 模拟等地方还存在不少问题，与 Unity 实际效果会有差异，后续有空可能会继续优化。
+
+一款 **纯 Rust + WebView2 + WebGL2、100% 离线单文件** 的 VRChat `.vrca` 模型 3D 预览、贴图导出与性能体检工具。
 
 **无需安装 Unity、AssetStudio、Electron 或 Python**，把 `.vrca` 拖进窗口即可秒看 3D 模型、检查面数和性能评级、一键导出高清 PNG 贴图。
 

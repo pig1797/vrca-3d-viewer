@@ -19,6 +19,9 @@
 
 **Original Author: Mianchuan (眠川) · License: AGPL-3.0-only**
 
+> [!NOTE]
+> **Early Work-in-Progress**: This project is currently a just-for-fun experimental build — shader rendering, normal/transparency handling, and radial wheel FX playback still have rough edges and may differ from Unity. Future optimizations may come as time permits.
+
 A **1.44 MB single-file, 100% offline, pure Rust + WebView2 + WebGL2** 3D model viewer, texture browser, and VRChat PC Performance Rank inspector for `.vrca` avatar asset bundles.
 
 Open and inspect VRChat `.vrca` avatars in seconds — **no Unity Editor, no AssetStudio, no Electron, no Python, no internet connection required**.
