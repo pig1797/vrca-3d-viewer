@@ -104,36 +104,42 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 }
 .vp-loading.show { display: flex; }
 
+.hier-body { flex: 1; overflow-y: auto; padding: 2px 0; background: #1e2128; }
 .mesh-row {
-  display: flex; align-items: center; gap: 4px;
-  padding: 4px 6px; border-radius: 5px; cursor: pointer; margin-bottom: 1px;
-  border: 1px solid transparent; user-select: none;
+  display: flex; align-items: center; gap: 3px; height: 22px; line-height: 22px;
+  padding-right: 8px; cursor: pointer; user-select: none; position: relative;
+  border-left: 2px solid transparent;
 }
-.mesh-row:hover { background: var(--panel2); }
-.mesh-row.sel { background: rgba(59,130,246,.22); border-color: rgba(59,130,246,.5); }
-.mesh-row.off { opacity: .62; }
-.mesh-row.off .mesh-name { text-decoration: line-through; color: #64748b; }
+.mesh-row:nth-child(even) { background: rgba(255,255,255,.018); }
+.mesh-row:hover { background: rgba(255,255,255,.07); }
+.mesh-row.sel { background: #2c5d87 !important; border-left-color: #ff9922; color: #fff; }
+.mesh-row.off .mesh-name { color: #717b8c; font-style: italic; text-decoration: line-through; }
+.vis-gutter {
+  width: 24px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0; border-right: 1px solid rgba(255,255,255,.06); cursor: pointer;
+}
+.vis-gutter:hover { background: rgba(255,255,255,.10); }
+.vis-ico { width: 13px; height: 13px; display: block; }
+.vis-ico.on { color: #38bdf8; }
+.vis-ico.off { color: #f87171; }
+.tree-indent { display: inline-flex; align-items: center; height: 22px; flex-shrink: 0; }
+.tree-guide { width: 13px; height: 22px; border-left: 1px solid rgba(255,255,255,.08); margin-left: 5px; flex-shrink: 0; }
 .tree-arrow {
-  width: 14px; height: 16px; display: inline-flex; align-items: center; justify-content: center;
-  color: var(--muted); font-size: 10px; flex-shrink: 0; border-radius: 3px;
+  width: 14px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
+  color: #9ca3af; font-size: 9px; flex-shrink: 0;
 }
-.tree-arrow:hover { background: rgba(255,255,255,.08); color: #fff; }
+.tree-arrow:hover { color: #fff; }
 .tree-ico {
   width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center;
-  font-size: 10px; flex-shrink: 0;
+  flex-shrink: 0; margin-right: 2px;
 }
-.tree-ico.mesh { color: var(--cyan); }
-.tree-ico.group { color: #93c5fd; }
-.tree-ico.bone { color: var(--muted); opacity: .65; }
-.mesh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.mesh-tris { font-size: 10px; color: var(--muted); font-family: Consolas, monospace; flex-shrink: 0; }
-.eye-btn {
-  padding: 2px 7px; font-size: 10.5px; border-radius: 999px; flex-shrink: 0; font-weight: 600;
-  border: 1px solid rgba(34,211,238,.45); background: rgba(6,182,212,.16); color: #67e8f9;
+.mesh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #dce2ec; }
+.mesh-row.sel .mesh-name { color: #fff; font-weight: 500; }
+.hier-footer {
+  border-top: 1px solid var(--border); padding: 6px 10px; background: var(--panel);
+  font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; min-height: 28px;
 }
-.eye-btn.is-off {
-  border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.14); color: #fca5a5;
-}
+.hier-footer input[type=checkbox] { accent-color: #38bdf8; cursor: pointer; }
 .hier-tools {
   display: flex; align-items: center; gap: 5px; margin-top: 6px;
 }
@@ -260,9 +266,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
           <button id="btnHierFold">折叠</button>
         </div>
       </div>
-      <div class="pane-body" id="meshList">
+      <div class="hier-body" id="meshList">
         <div style="color:var(--muted);padding:12px">尚未载入模型。</div>
       </div>
+      <div class="hier-footer" id="hierFooter">未选中物体</div>
     </aside>
 
     <main class="viewport-wrap">
@@ -285,6 +292,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
           <button id="btnWheelClose" style="padding:2px 7px;font-size:11px">✕</button>
         </div>
         <svg class="wheel-svg" id="wheelSvg" viewBox="-150 -150 300 300"></svg>
+        <div id="wheelStatus" style="font-size:11px;color:var(--muted);width:100%;text-align:center;min-height:15px"></div>
         <div class="wheel-radial-bar" id="wheelRadialBar">
           <span id="wheelRadialName" style="max-width:95px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
           <input type="range" id="wheelRadialInput" min="0" max="1" step="0.01" value="0" />
@@ -913,37 +921,97 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   }
 
   function evalFxAndApply() {
-    if (!scene || !scene.wheel) return;
+    if (!scene || !scene.wheel) return 0;
     const layers = scene.wheel.fx_layers || [];
+    const prevVis = glMeshes.map(m => m.visible);
     // Reset to initial active state before re-applying active FX layer writes
     for (let i = 0; i < glMeshes.length; i++) {
       glMeshes[i].visible = scene.meshes[i] ? !!scene.meshes[i].active : true;
     }
-    for (let li = 0; li < layers.length; li++) {
-      const layer = layers[li];
-      let cur = wheelLayerStates[li] != null ? wheelLayerStates[li] : (layer.default_state || 0);
-      for (let step = 0; step < 6; step++) {
-        let next = -1;
-        for (const tr of (layer.any_transitions || [])) {
-          if (tr.dest !== cur && tr.conds.every(checkFxCond)) { next = tr.dest; break; }
+    // Two passes so parameter drivers (Set/Add) propagate across layers
+    for (let pass = 0; pass < 2; pass++) {
+      for (let li = 0; li < layers.length; li++) {
+        const layer = layers[li];
+        let cur = wheelLayerStates[li] != null ? wheelLayerStates[li] : (layer.default_state || 0);
+        for (let step = 0; step < 8; step++) {
+          let next = -1;
+          for (const tr of (layer.any_transitions || [])) {
+            if (tr.dest !== cur && tr.conds.length > 0 && tr.conds.every(checkFxCond)) { next = tr.dest; break; }
+          }
+          if (next < 0 && layer.states[cur]) {
+            for (const tr of (layer.states[cur].transitions || [])) {
+              if (tr.conds.length === 0 || tr.conds.every(checkFxCond)) {
+                if (tr.dest !== cur) { next = tr.dest; break; }
+              }
+            }
+          }
+          if (next < 0 || next === cur) break;
+          cur = next;
         }
-        if (next < 0 && layer.states[cur]) {
-          for (const tr of (layer.states[cur].transitions || [])) {
-            if (tr.conds.every(checkFxCond)) { next = tr.dest; break; }
+        wheelLayerStates[li] = cur;
+        const st = layer.states[cur];
+        if (!st) continue;
+        if (pass === 0 && st.driver_ops && st.driver_ops.length) {
+          for (const op of st.driver_ops) {
+            if (op.op_type === 0) wheelParams[op.dest] = op.value;
+            else if (op.op_type === 1) wheelParams[op.dest] = (wheelParams[op.dest] || 0) + op.value;
           }
         }
-        if (next < 0 || next === cur) break;
-        cur = next;
-      }
-      wheelLayerStates[li] = cur;
-      const st = layer.states[cur];
-      if (st && st.active_writes) {
-        for (const [mi, vis] of st.active_writes) {
-          if (glMeshes[mi]) glMeshes[mi].visible = vis;
+        if (pass === 1) {
+          if (st.active_writes) {
+            for (const [mi, vis] of st.active_writes) {
+              if (glMeshes[mi]) glMeshes[mi].visible = vis;
+            }
+          }
+          if (st.blend_writes && st.blend_writes.length) {
+            // Group 1D blend_writes by param or apply Direct BlendTree weights
+            const byParam = new Map();
+            for (const bw of st.blend_writes) {
+              if (!byParam.has(bw.param)) byParam.set(bw.param, []);
+              byParam.get(bw.param).push(bw);
+            }
+            for (const [pname, list] of byParam.entries()) {
+              const pv = wheelParams[pname] != null ? wheelParams[pname] : 0;
+              if (list.length === 1 && list[0].threshold == null) {
+                // Direct BlendTree child weighted by param
+                if (pv >= 0.5) {
+                  for (const [mi, vis] of list[0].writes) {
+                    if (glMeshes[mi]) glMeshes[mi].visible = vis;
+                  }
+                }
+              } else {
+                // 1D BlendTree: pick closest threshold child
+                let best = list[0], bestDist = 1e9;
+                for (const item of list) {
+                  const th = item.threshold != null ? item.threshold : 0;
+                  const d = Math.abs(pv - th);
+                  if (d < bestDist) { bestDist = d; best = item; }
+                }
+                if (best) {
+                  for (const [mi, vis] of best.writes) {
+                    if (glMeshes[mi]) glMeshes[mi].visible = vis;
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
+    let changed = 0;
+    for (let i = 0; i < glMeshes.length; i++) {
+      if (glMeshes[i].visible !== prevVis[i]) changed++;
+    }
+    return changed;
   }
+
+  document.getElementById("wheelSvg").addEventListener("click", e => {
+    const g = e.target && e.target.closest ? e.target.closest("[data-wheel-act]") : null;
+    if (!g) return;
+    const act = g.getAttribute("data-wheel-act");
+    if (act === "back") window.__wheelBack();
+    else if (act === "slice") window.__wheelClick(parseInt(g.getAttribute("data-idx"), 10));
+  });
 
   function renderWheel() {
     const svg = document.getElementById("wheelSvg");
@@ -979,12 +1047,12 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       const isSub = c.control_type === 103 && c.submenu_id && wheelMenuMap.has(c.submenu_id);
       const isRadial = c.control_type === 203;
       const curVal = c.parameter ? (wheelParams[c.parameter] != null ? wheelParams[c.parameter] : 0) : 0;
-      const isOn = !isSub && !isRadial && c.parameter && Math.abs(curVal - c.value) < 0.05 && Math.abs(c.value) > 0.001;
+      const isOn = !isSub && !isRadial && c.parameter && Math.abs(curVal - c.value) < 0.05;
 
       const fill = isOn
-        ? "rgba(6,182,212,0.42)"
-        : (isSub ? "rgba(59,130,246,0.20)" : "rgba(30,41,59,0.58)");
-      const stroke = isOn ? "#22d3ee" : "rgba(148,163,184,0.25)";
+        ? "rgba(6,182,212,0.45)"
+        : (isSub ? "rgba(59,130,246,0.22)" : "rgba(30,41,59,0.62)");
+      const stroke = isOn ? "#22d3ee" : "rgba(148,163,184,0.28)";
 
       const d = n === 1
         ? `M 0 ${-R} A ${R} ${R} 0 1 1 0 ${R} A ${R} ${R} 0 1 1 0 ${-R} M 0 ${-rIn} A ${rIn} ${rIn} 0 1 0 0 ${rIn} A ${rIn} ${rIn} 0 1 0 0 ${-rIn} Z`
@@ -996,22 +1064,22 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       const iconUrl = c.icon_id ? wheelTexUrlMap.get(c.icon_id) : "";
       const label = (c.name || "Item").replace(/<[^>]*>/g, "").slice(0, 10) + (isSub ? " ›" : "");
 
-      out += `<g class="wheel-slice" onclick="window.__wheelClick(${i})">`;
-      out += `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${isOn ? 1.8 : 1}"/>`;
+      out += `<g class="wheel-slice" data-wheel-act="slice" data-idx="${i}">`;
+      out += `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${isOn ? 2.0 : 1}"/>`;
       if (iconUrl) {
-        out += `<image href="${iconUrl}" x="${(cx - 14).toFixed(1)}" y="${(cy - 20).toFixed(1)}" width="28" height="28" preserveAspectRatio="xMidYMid meet"/>`;
-        out += `<text x="${cx.toFixed(1)}" y="${(cy + 19).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="9.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}">${esc(label)}</text>`;
+        out += `<image href="${iconUrl}" x="${(cx - 14).toFixed(1)}" y="${(cy - 20).toFixed(1)}" width="28" height="28" preserveAspectRatio="xMidYMid meet" style="pointer-events:none"/>`;
+        out += `<text x="${cx.toFixed(1)}" y="${(cy + 19).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="9.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}" style="pointer-events:none">${esc(label)}</text>`;
       } else {
-        out += `<text x="${cx.toFixed(1)}" y="${(cy + 3).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="10.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}">${esc(label)}</text>`;
+        out += `<text x="${cx.toFixed(1)}" y="${(cy + 3).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="10.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}" style="pointer-events:none">${esc(label)}</text>`;
       }
       out += `</g>`;
     }
 
     // Center hub (Back if nested, Close if root)
     const canBack = wheelStack.length > 1;
-    out += `<g class="wheel-slice" onclick="window.__wheelBack()">`;
+    out += `<g class="wheel-slice" data-wheel-act="back">`;
     out += `<circle cx="0" cy="0" r="${rIn - 3}" fill="${canBack ? '#1e293b' : '#0f172a'}" stroke="rgba(56,189,248,0.55)" stroke-width="1.6"/>`;
-    out += `<text x="0" y="4" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle">${canBack ? '← 返回' : '关闭'}</text>`;
+    out += `<text x="0" y="4" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle" style="pointer-events:none">${canBack ? '← 返回' : '关闭'}</text>`;
     out += `</g>`;
     svg.innerHTML = out;
   }
@@ -1031,9 +1099,11 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     const menu = wheelMenuMap.get(wheelStack[wheelStack.length - 1]);
     if (!menu || !menu.controls[idx]) return;
     const c = menu.controls[idx];
+    const stEl = document.getElementById("wheelStatus");
     if (c.control_type === 103 && c.submenu_id && wheelMenuMap.has(c.submenu_id)) {
       wheelStack.push(c.submenu_id);
       document.getElementById("wheelRadialBar").classList.remove("show");
+      stEl.textContent = "";
       renderWheel();
       return;
     }
@@ -1051,11 +1121,15 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     }
     if (c.parameter) {
       const cur = wheelParams[c.parameter] != null ? wheelParams[c.parameter] : 0;
-      const isOn = Math.abs(cur - c.value) < 0.05 && Math.abs(c.value) > 0.001;
-      wheelParams[c.parameter] = isOn ? 0 : c.value;
-      evalFxAndApply();
+      const isOn = Math.abs(cur - c.value) < 0.05;
+      const nextV = isOn ? (Math.abs(c.value) < 0.05 ? 1 : 0) : c.value;
+      wheelParams[c.parameter] = nextV;
+      const changed = evalFxAndApply();
       renderWheel();
       renderMeshList();
+      stEl.textContent = c.parameter + " = " + nextV + (changed > 0 ? (" · 已切换 " + changed + " 个网格") : " · 参数已更新");
+    } else {
+      stEl.textContent = (c.name || "Item").replace(/<[^>]*>/g, "") + " (无绑定参数)";
     }
   };
 
@@ -1188,6 +1262,11 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       }
     }
 
+    const EYE_ON = '<svg class="vis-ico on" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>';
+    const EYE_OFF = '<svg class="vis-ico off" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 2l12 12M6.3 6.3a2 2 0 002.8 2.8M3.3 4.8C2.1 6 1.5 8 1.5 8s2.5 4.5 6.5 4.5c1.3 0 2.4-.4 3.4-1M12.7 11.2C13.9 10 14.5 8 14.5 8s-2.5-4.5-6.5-4.5c-.7 0-1.4.1-2 .3"/></svg>';
+    const CUBE_BLUE = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#60a5fa" stroke-width="1.4"><path d="M8 1.5L14 4.8v6.4L8 14.5 2 11.2V4.8L8 1.5z"/><path d="M2 4.8L8 8l6-3.2M8 8v6.5"/></svg>';
+    const CUBE_GREY = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#7c8798" stroke-width="1.3"><path d="M8 1.8L13.6 5v6L8 14.2 2.4 11V5L8 1.8z"/></svg>';
+
     const rows = [];
     function emit(id, depth) {
       const n = hierData.byId.get(id);
@@ -1208,25 +1287,22 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       const hasAnyMesh = subMeshes.length > 0;
       const anyVis = hasAnyMesh ? subMeshes.some(mi => glMeshes[mi] && glMeshes[mi].visible) : n.active;
 
-      const pad = Math.min(depth, 18) * 14 + 4;
       const cls = "mesh-row" + (id === selectedNodeId ? " sel" : "") + (anyVis && n.active ? "" : " off");
+      const gutter = hasAnyMesh
+        ? '<span class="vis-gutter" title="' + (anyVis ? '点击隐藏' : '点击显示') + '" onclick="event.stopPropagation();window.__togNode(\'' + esc(id) + '\')">' + (anyVis ? EYE_ON : EYE_OFF) + '</span>'
+        : '<span class="vis-gutter"></span>';
+      let guides = '';
+      const dClamped = Math.min(depth, 16);
+      for (let g = 0; g < dClamped; g++) guides += '<span class="tree-guide"></span>';
       const arrow = hasKids
-        ? '<span class="tree-arrow" onclick="event.stopPropagation();window.__togExp(\'' + esc(id) + '\')">' + (isExp ? '▾' : '▸') + '</span>'
+        ? '<span class="tree-arrow" onclick="event.stopPropagation();window.__togExp(\'' + esc(id) + '\')">' + (isExp ? '▼' : '▶') + '</span>'
         : '<span class="tree-arrow"></span>';
-      const ico = hasOwnMesh
-        ? '<span class="tree-ico mesh" title="Mesh">◆</span>'
-        : (hasAnyMesh ? '<span class="tree-ico group" title="GameObject">▸</span>' : '<span class="tree-ico bone" title="Transform">·</span>');
-      const tris = hasOwnMesh ? (n.mesh_indices.reduce((a, mi) => a + (scene.meshes[mi] ? scene.meshes[mi].triangle_count : 0), 0)) : 0;
-      const trisHtml = tris > 0 ? '<span class="mesh-tris">' + tris.toLocaleString() + '</span>' : '';
-      const eyeHtml = hasAnyMesh
-        ? '<button class="eye-btn' + (anyVis ? '' : ' is-off') + '" onclick="event.stopPropagation();window.__togNode(\'' + esc(id) + '\')">' + (anyVis ? '👁 显示' : '✕ 隐藏') + '</button>'
-        : '';
+      const ico = '<span class="tree-ico">' + (hasOwnMesh ? CUBE_BLUE : CUBE_GREY) + '</span>';
 
       rows.push(
-        '<div class="' + cls + '" style="padding-left:' + pad + 'px" onclick="window.__selNode(\'' + esc(id) + '\')">' +
-        arrow + ico +
+        '<div class="' + cls + '" onclick="window.__selNode(\'' + esc(id) + '\')">' +
+        gutter + '<span class="tree-indent">' + guides + '</span>' + arrow + ico +
         '<span class="mesh-name" title="' + esc(n.name) + '">' + esc(n.name) + '</span>' +
-        trisHtml + eyeHtml +
         '</div>'
       );
 
@@ -1236,6 +1312,22 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     }
     for (const rid of hierData.roots) emit(rid, 0);
     el.innerHTML = rows.length ? rows.join("") : '<div style="color:var(--muted);padding:12px">无匹配节点。</div>';
+
+    // Update Unity-style Inspector footer for selected node
+    const ft = document.getElementById("hierFooter");
+    if (selectedNodeId && hierData.byId.has(selectedNodeId)) {
+      const sn = hierData.byId.get(selectedNodeId);
+      const sm = hierData.subtreeMeshes.get(selectedNodeId) || [];
+      const tris = hierData.subtreeTris.get(selectedNodeId) || 0;
+      const vis = sm.length ? sm.some(mi => glMeshes[mi] && glMeshes[mi].visible) : sn.active;
+      ft.innerHTML = (sm.length
+        ? '<input type="checkbox" ' + (vis ? 'checked ' : '') + 'onchange="window.__togNode(\'' + esc(selectedNodeId) + '\')" />'
+        : '') +
+        '<span style="color:#e2e8f0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">' + esc(sn.name) + '</span>' +
+        (tris > 0 ? '<span style="font-family:Consolas,monospace">' + tris.toLocaleString() + ' tris</span>' : '');
+    } else {
+      ft.textContent = "未选中物体";
+    }
   }
 
   window.__togExp = id => {

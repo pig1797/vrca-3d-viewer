@@ -86,6 +86,22 @@ pub struct FxLayerPayload {
 pub struct FxStatePayload {
     pub active_writes: Vec<(usize, bool)>,
     pub transitions: Vec<FxTransPayload>,
+    pub driver_ops: Vec<FxDriverOpPayload>,
+    pub blend_writes: Vec<FxBlendWritePayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FxDriverOpPayload {
+    pub dest: String,
+    pub op_type: i32,
+    pub value: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FxBlendWritePayload {
+    pub param: String,
+    pub threshold: Option<f32>,
+    pub writes: Vec<(usize, bool)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1374,29 +1390,44 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
     let mut bump_tex_id = 0i64;
     let mut bump_prio = 0u8;
     let mut bump_scale = 1.0f32;
-    let mut alpha_cutoff = 0.08f32;
-    let mut transparent = false;
+    let mut alpha_cutoff = 0.05f32;
+    let mut explicit_trans_flag = false;
 
     let render_queue = t
         .get("m_CustomRenderQueue")
         .and_then(|v| v.as_i64())
         .unwrap_or(-1);
-    if render_queue >= 2900 {
-        transparent = true;
-    }
 
     let low_name = mat_name.to_ascii_lowercase();
-    if low_name.contains("trans")
-        || low_name.contains("glass")
-        || low_name.contains("lens")
-        || low_name.contains("fade")
-        || low_name.contains("blush")
-        || low_name.contains("aura")
-        || low_name.contains("halo")
-        || low_name.contains("shadow")
-    {
-        transparent = true;
-    }
+    let is_core_opaque = low_name.contains("face")
+        || low_name.contains("skin")
+        || low_name.contains("body")
+        || low_name.contains("head")
+        || low_name.contains("mouth")
+        || low_name.contains("teeth")
+        || low_name.contains("tongue")
+        || low_name.contains("hair")
+        || low_name.contains("eye")
+        || low_name.contains("cloth")
+        || low_name.contains("skirt")
+        || low_name.contains("shirt")
+        || low_name.contains("shoe")
+        || low_name.contains("sock")
+        || low_name.contains("wing")
+        || low_name.contains("horn")
+        || low_name.contains("tail");
+
+    let is_name_trans = !is_core_opaque
+        && (low_name.contains("glass")
+            || low_name.contains("lens")
+            || low_name.contains("blush")
+            || low_name.contains("cheek")
+            || low_name.contains("aura")
+            || low_name.contains("halo")
+            || low_name.contains("transparent")
+            || low_name.contains("clear")
+            || low_name.contains("water")
+            || low_name.contains("ghost"));
 
     if let Some(sp) = t.get("m_SavedProperties") {
         if let Some(floats) = sp.get("m_Floats").and_then(unwrap_array) {
@@ -1411,26 +1442,16 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
                         bump_scale = fv.clamp(0.0, 3.0);
                     }
                     "_Cutoff" | "_AlphaCutoff" | "_AlphaClipThreshold" => {
-                        alpha_cutoff = fv.clamp(0.01, 0.95);
+                        alpha_cutoff = fv.clamp(0.01, 0.90);
                     }
                     "_Mode" | "_RenderingMode" => {
                         if fv >= 1.9 {
-                            transparent = true;
+                            explicit_trans_flag = true;
                         }
                     }
-                    "_Surface" | "_Transparent" | "_TransparentMode" | "_AlphaBlend" => {
-                        if fv >= 0.5 {
-                            transparent = true;
-                        }
-                    }
-                    "_ZWrite" => {
-                        if fv < 0.5 {
-                            transparent = true;
-                        }
-                    }
-                    "_DstBlend" => {
-                        if fv >= 5.0 {
-                            transparent = true;
+                    "_Surface" | "_TransparentMode" => {
+                        if fv >= 0.9 {
+                            explicit_trans_flag = true;
                         }
                     }
                     _ => {}
@@ -1448,18 +1469,11 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
                     let g = c.get("g").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                     let b = c.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                     let a = c.get("a").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-                    if a < 0.98 && a > 0.01 {
-                        transparent = true;
-                    }
                     color = [
                         r.clamp(0.0, 2.0),
                         g.clamp(0.0, 2.0),
                         b.clamp(0.0, 2.0),
-                        if !transparent && a <= 0.01 {
-                            1.0
-                        } else {
-                            a.clamp(0.0, 1.0)
-                        },
+                        if a <= 0.01 { 1.0 } else { a.clamp(0.0, 1.0) },
                     ];
                     if k == "_Color" || k == "_BaseColor" {
                         break;
@@ -1499,6 +1513,11 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
             }
         }
     }
+
+    let transparent = color[3] < 0.95
+        || is_name_trans
+        || (!is_core_opaque && render_queue >= 3000 && explicit_trans_flag);
+
     ParsedMat {
         name: mat_name.to_string(),
         color,
@@ -1612,35 +1631,101 @@ fn build_wheel_payload(
         }
     }
 
-    // Compile FX layers that drive GameObject m_IsActive or Renderer m_Enabled
+    // Compile ALL playable FX/Action/Gesture/Additive layers that drive GameObject m_IsActive, m_Enabled, m_LocalScale, or driver_ops
     let mut fx_layers: Vec<FxLayerPayload> = Vec::new();
     for ctrl in &vm.controllers {
         if !ctrl.is_active_playable {
             continue;
         }
         for mach in &ctrl.machines {
-            let mut has_any_write = false;
+            let mut has_any_effect = false;
             let mut states_out = Vec::with_capacity(mach.states.len());
             for st in &mach.states {
                 let mut writes_map: HashMap<usize, bool> = HashMap::new();
+                // Group anim_writes by clip_path_id for BlendTree clip mapping
+                let mut clip_writes_by_idx: HashMap<usize, HashMap<usize, bool>> = HashMap::new();
                 for aw in &st.anim_writes {
-                    if aw.attribute_name == "m_IsActive" || aw.attribute_name == "m_Enabled" {
-                        if let Some(ms) = hash_to_meshes.get(&aw.path_hash) {
-                            let val = aw.last_value >= 0.5;
-                            for &mi in ms {
-                                writes_map.insert(mi, val);
+                    let is_vis_attr = aw.attribute_name == "m_IsActive"
+                        || aw.attribute_name == "m_Enabled"
+                        || aw.attribute_name == "m_LocalScale";
+                    if !is_vis_attr {
+                        continue;
+                    }
+                    let Some(ms) = hash_to_meshes.get(&aw.path_hash) else {
+                        continue;
+                    };
+                    let val = if aw.attribute_name == "m_LocalScale" {
+                        aw.last_value.abs() > 0.01
+                    } else {
+                        aw.last_value >= 0.5
+                    };
+                    if st.blend_reads.is_empty() {
+                        for &mi in ms {
+                            writes_map.insert(mi, val);
+                        }
+                    } else {
+                        // Also record per-clip writes for BlendTree evaluation
+                        let cidx = st
+                            .clip_indices
+                            .iter()
+                            .position(|&ci| ci as i64 == aw.clip_path_id)
+                            .unwrap_or(0);
+                        let entry = clip_writes_by_idx.entry(cidx).or_default();
+                        for &mi in ms {
+                            entry.insert(mi, val);
+                        }
+                    }
+                    has_any_effect = true;
+                }
+
+                let mut blend_writes: Vec<FxBlendWritePayload> = Vec::new();
+                if !st.blend_reads.is_empty() {
+                    for br in &st.blend_reads {
+                        if br.param_name.is_empty() {
+                            continue;
+                        }
+                        // Find writes matching br.clip_index
+                        if let Some(wm) = clip_writes_by_idx.get(&br.clip_index) {
+                            if !wm.is_empty() {
+                                let mut wv: Vec<(usize, bool)> = wm.iter().map(|(&k, &v)| (k, v)).collect();
+                                wv.sort_by_key(|(mi, _)| *mi);
+                                blend_writes.push(FxBlendWritePayload {
+                                    param: br.param_name.clone(),
+                                    threshold: br.threshold,
+                                    writes: wv,
+                                });
                             }
-                            has_any_write = true;
                         }
                     }
                 }
+
+                let driver_ops: Vec<FxDriverOpPayload> = st
+                    .driver_ops
+                    .iter()
+                    .filter(|op| !op.dest_name.is_empty())
+                    .map(|op| FxDriverOpPayload {
+                        dest: op.dest_name.clone(),
+                        op_type: op.op_type,
+                        value: op.value,
+                    })
+                    .collect();
+                if !driver_ops.is_empty() {
+                    has_any_effect = true;
+                }
+
                 let mut active_writes: Vec<(usize, bool)> = writes_map.into_iter().collect();
                 active_writes.sort_by_key(|(mi, _)| *mi);
                 let transitions: Vec<FxTransPayload> = st
                     .transitions
                     .iter()
                     .filter_map(|tr| {
-                        let dest = tr.dest_state?;
+                        let dest = if let Some(d) = tr.dest_state {
+                            d
+                        } else if tr.is_exit {
+                            mach.default_state
+                        } else {
+                            return None;
+                        };
                         let conds: Vec<FxCondPayload> = tr
                             .conditions
                             .iter()
@@ -1651,25 +1736,30 @@ fn build_wheel_payload(
                                 threshold: c.threshold,
                             })
                             .collect();
-                        if conds.is_empty() {
-                            return None;
-                        }
                         Some(FxTransPayload { dest, conds })
                     })
                     .collect();
                 states_out.push(FxStatePayload {
                     active_writes,
                     transitions,
+                    driver_ops,
+                    blend_writes,
                 });
             }
-            if !has_any_write {
+            if !has_any_effect {
                 continue;
             }
             let any_transitions: Vec<FxTransPayload> = mach
                 .any_transitions
                 .iter()
                 .filter_map(|tr| {
-                    let dest = tr.dest_state?;
+                    let dest = if let Some(d) = tr.dest_state {
+                        d
+                    } else if tr.is_exit {
+                        mach.default_state
+                    } else {
+                        return None;
+                    };
                     let conds: Vec<FxCondPayload> = tr
                         .conditions
                         .iter()
