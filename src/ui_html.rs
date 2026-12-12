@@ -105,17 +105,35 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .vp-loading.show { display: flex; }
 
 .mesh-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  padding: 6px 8px; border-radius: 6px; cursor: pointer; margin-bottom: 3px;
-  border: 1px solid transparent;
+  display: flex; align-items: center; gap: 4px;
+  padding: 4px 6px; border-radius: 5px; cursor: pointer; margin-bottom: 1px;
+  border: 1px solid transparent; user-select: none;
 }
 .mesh-row:hover { background: var(--panel2); }
-.mesh-row.sel { background: rgba(59,130,246,.18); border-color: rgba(59,130,246,.45); }
-.mesh-row.off { opacity: .48; }
-.mesh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mesh-tris { font-size: 10.5px; color: var(--muted); font-family: Consolas, monospace; }
+.mesh-row.sel { background: rgba(59,130,246,.22); border-color: rgba(59,130,246,.5); }
+.mesh-row.off { opacity: .45; }
+.tree-arrow {
+  width: 14px; height: 16px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--muted); font-size: 10px; flex-shrink: 0; border-radius: 3px;
+}
+.tree-arrow:hover { background: rgba(255,255,255,.08); color: #fff; }
+.tree-ico {
+  width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; flex-shrink: 0;
+}
+.tree-ico.mesh { color: var(--cyan); }
+.tree-ico.group { color: #93c5fd; }
+.tree-ico.bone { color: var(--muted); opacity: .65; }
+.mesh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.mesh-tris { font-size: 10px; color: var(--muted); font-family: Consolas, monospace; flex-shrink: 0; }
 .eye-btn {
-  padding: 2px 6px; font-size: 11px; border-radius: 5px; background: var(--bg);
+  padding: 1px 5px; font-size: 10.5px; border-radius: 4px; background: var(--bg); flex-shrink: 0;
+}
+.hier-tools {
+  display: flex; align-items: center; gap: 5px; margin-top: 6px;
+}
+.hier-tools button {
+  flex: 1; padding: 3px 6px; font-size: 11px; border-radius: 5px;
 }
 
 .tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--border); }
@@ -199,11 +217,16 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   <div class="workspace">
     <aside class="pane">
       <div class="pane-head">
-        <span>网格列表</span>
+        <span>场景层级</span>
         <span id="meshCount" style="color:var(--muted);font-size:11px">0</span>
       </div>
       <div class="pane-search">
-        <input id="meshSearch" type="text" placeholder="搜索网格名称..." />
+        <input id="meshSearch" type="text" placeholder="搜索节点 / 网格名称..." />
+        <div class="hier-tools">
+          <button id="btnHierAll" class="toggled">全部节点</button>
+          <button id="btnHierMesh">仅含网格</button>
+          <button id="btnHierFold">折叠</button>
+        </div>
       </div>
       <div class="pane-body" id="meshList">
         <div style="color:var(--muted);padding:12px">尚未载入模型。</div>
@@ -314,7 +337,11 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   let glMeshes = [];
   let glTextures = {};
   let whiteTex = null;
-  let selectedMeshIdx = -1;
+  let selectedNodeId = "";
+  let selectedMeshSet = new Set();
+  let hierMode = "all"; // all | mesh
+  let expandedNodes = new Set();
+  let hierData = null;
   let renderMode = "shade"; // shade | clay
   let showWire = false;
   let showGrid = true;
@@ -383,7 +410,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         fragColor = vec4(0.22, 0.78, 1.0, 0.85);
         return;
       }
-      vec3 lit = baseCol.rgb * (0.42 * hemi + 0.62 * d1 + d2) + vec3(0.45, 0.65, 1.0) * rim;
+      vec3 lit = baseCol.rgb * (0.64 * hemi + 0.44 * d1 + 0.18 * d2) + vec3(0.45, 0.65, 1.0) * rim;
       if (uHighlight > 0.5) lit = mix(lit, vec3(0.25, 0.75, 1.0), 0.35);
       fragColor = vec4(lit, 1.0);
     }`);
@@ -568,7 +595,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         const m = glMeshes[i];
         if (!m.visible) continue;
         gl.bindVertexArray(m.vao);
-        gl.uniform1f(uHi, i === selectedMeshIdx ? 1.0 : 0.0);
+        gl.uniform1f(uHi, selectedMeshSet.has(i) ? 1.0 : 0.0);
         for (const sm of m.subs) {
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sm.eb);
           gl.bindTexture(gl.TEXTURE_2D, (sm.texId && glTextures[sm.texId]) ? glTextures[sm.texId] : whiteTex);
@@ -649,7 +676,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     document.getElementById("filePill").textContent = path;
     try {
       scene = await ipcCall("load_vrca", { path });
-      selectedMeshIdx = -1;
+      selectedNodeId = "";
+      selectedMeshSet = new Set();
+      buildHierarchyData(scene);
       document.getElementById("vpEmpty").style.display = "none";
       uploadSceneToGpu(scene);
       renderMeshList();
@@ -662,29 +691,184 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     }
   }
 
+  function buildHierarchyData(sc) {
+    const nodes = sc.nodes || [];
+    const byId = new Map();
+    const childrenMap = new Map();
+    const roots = [];
+    for (const n of nodes) {
+      byId.set(n.id, n);
+      childrenMap.set(n.id, []);
+    }
+    for (const n of nodes) {
+      if (n.parent_id && byId.has(n.parent_id)) {
+        childrenMap.get(n.parent_id).push(n.id);
+      } else {
+        roots.push(n.id);
+      }
+    }
+    const subtreeMeshes = new Map();
+    const subtreeTris = new Map();
+    function dfs(id) {
+      const n = byId.get(id);
+      const list = (n.mesh_indices || []).slice();
+      for (const cid of (childrenMap.get(id) || [])) {
+        const sub = dfs(cid);
+        for (const mi of sub) list.push(mi);
+      }
+      subtreeMeshes.set(id, list);
+      let tris = 0;
+      for (const mi of list) {
+        if (sc.meshes[mi]) tris += sc.meshes[mi].triangle_count || 0;
+      }
+      subtreeTris.set(id, tris);
+      return list;
+    }
+    for (const rid of roots) dfs(rid);
+
+    expandedNodes = new Set();
+    for (const n of nodes) {
+      if (n.depth <= 1 && (childrenMap.get(n.id) || []).length > 0) {
+        expandedNodes.add(n.id);
+      }
+    }
+    hierData = { byId, childrenMap, roots, subtreeMeshes, subtreeTris };
+  }
+
+  document.getElementById("btnHierAll").onclick = () => {
+    hierMode = "all";
+    document.getElementById("btnHierAll").classList.add("toggled");
+    document.getElementById("btnHierMesh").classList.remove("toggled");
+    renderMeshList();
+  };
+  document.getElementById("btnHierMesh").onclick = () => {
+    hierMode = "mesh";
+    document.getElementById("btnHierMesh").classList.add("toggled");
+    document.getElementById("btnHierAll").classList.remove("toggled");
+    renderMeshList();
+  };
+  document.getElementById("btnHierFold").onclick = () => {
+    if (!hierData) return;
+    if (expandedNodes.size > 1) {
+      expandedNodes = new Set();
+      for (const rid of hierData.roots) expandedNodes.add(rid);
+      document.getElementById("btnHierFold").textContent = "展开";
+    } else {
+      expandedNodes = new Set();
+      for (const [id, kids] of hierData.childrenMap.entries()) {
+        if (kids.length > 0) expandedNodes.add(id);
+      }
+      document.getElementById("btnHierFold").textContent = "折叠";
+    }
+    renderMeshList();
+  };
+
   document.getElementById("meshSearch").addEventListener("input", renderMeshList);
   function renderMeshList() {
     const el = document.getElementById("meshList");
-    if (!scene || !scene.meshes.length) {
-      el.innerHTML = '<div style="color:var(--muted);padding:12px">未检测到可渲染网格。</div>';
+    if (!scene || !hierData || !(scene.nodes || []).length) {
+      el.innerHTML = '<div style="color:var(--muted);padding:12px">尚未载入模型。</div>';
       document.getElementById("meshCount").textContent = "0";
       return;
     }
     const q = document.getElementById("meshSearch").value.trim().toLowerCase();
-    document.getElementById("meshCount").textContent = scene.meshes.length;
-    el.innerHTML = scene.meshes.map((m, idx) => {
-      if (q && !m.name.toLowerCase().includes(q) && !m.mesh_name.toLowerCase().includes(q)) return "";
-      const vis = glMeshes[idx] ? glMeshes[idx].visible : m.active;
-      const cls = "mesh-row" + (idx === selectedMeshIdx ? " sel" : "") + (vis ? "" : " off");
-      return '<div class="' + cls + '" onclick="window.__selMesh(' + idx + ')">' +
-        '<span class="mesh-name" title="' + esc(m.name) + '">' + esc(m.name) + '</span>' +
-        '<span class="mesh-tris">' + m.triangle_count.toLocaleString() + '</span>' +
-        '<button class="eye-btn" onclick="event.stopPropagation();window.__togMesh(' + idx + ')">' + (vis ? '显' : '隐') + '</button>' +
-        '</div>';
-    }).join("");
+    document.getElementById("meshCount").textContent = scene.nodes.length + " / " + scene.meshes.length;
+
+    const matchSet = q ? new Set() : null;
+    if (q) {
+      for (const n of scene.nodes) {
+        const hitName = (n.name || "").toLowerCase().includes(q);
+        const hitMesh = (n.mesh_indices || []).some(mi => {
+          const m = scene.meshes[mi];
+          return m && ((m.name || "").toLowerCase().includes(q) || (m.mesh_name || "").toLowerCase().includes(q));
+        });
+        if (hitName || hitMesh) {
+          let cur = n;
+          while (cur) {
+            matchSet.add(cur.id);
+            cur = cur.parent_id ? hierData.byId.get(cur.parent_id) : null;
+          }
+        }
+      }
+    }
+
+    const rows = [];
+    function emit(id, depth) {
+      const n = hierData.byId.get(id);
+      if (!n) return;
+      const subMeshes = hierData.subtreeMeshes.get(id) || [];
+      if (hierMode === "mesh" && subMeshes.length === 0) return;
+      if (matchSet && !matchSet.has(id)) return;
+
+      const allKids = hierData.childrenMap.get(id) || [];
+      const visKids = allKids.filter(cid => {
+        if (hierMode === "mesh" && (hierData.subtreeMeshes.get(cid) || []).length === 0) return false;
+        if (matchSet && !matchSet.has(cid)) return false;
+        return true;
+      });
+      const hasKids = visKids.length > 0;
+      const isExp = q ? true : expandedNodes.has(id);
+      const hasOwnMesh = (n.mesh_indices || []).length > 0;
+      const hasAnyMesh = subMeshes.length > 0;
+      const anyVis = hasAnyMesh ? subMeshes.some(mi => glMeshes[mi] && glMeshes[mi].visible) : n.active;
+
+      const pad = Math.min(depth, 18) * 14 + 4;
+      const cls = "mesh-row" + (id === selectedNodeId ? " sel" : "") + (anyVis && n.active ? "" : " off");
+      const arrow = hasKids
+        ? '<span class="tree-arrow" onclick="event.stopPropagation();window.__togExp(\'' + esc(id) + '\')">' + (isExp ? '▾' : '▸') + '</span>'
+        : '<span class="tree-arrow"></span>';
+      const ico = hasOwnMesh
+        ? '<span class="tree-ico mesh" title="Mesh">◆</span>'
+        : (hasAnyMesh ? '<span class="tree-ico group" title="GameObject">▸</span>' : '<span class="tree-ico bone" title="Transform">·</span>');
+      const tris = hasOwnMesh ? (n.mesh_indices.reduce((a, mi) => a + (scene.meshes[mi] ? scene.meshes[mi].triangle_count : 0), 0)) : 0;
+      const trisHtml = tris > 0 ? '<span class="mesh-tris">' + tris.toLocaleString() + '</span>' : '';
+      const eyeHtml = hasAnyMesh
+        ? '<button class="eye-btn" onclick="event.stopPropagation();window.__togNode(\'' + esc(id) + '\')">' + (anyVis ? '显' : '隐') + '</button>'
+        : '';
+
+      rows.push(
+        '<div class="' + cls + '" style="padding-left:' + pad + 'px" onclick="window.__selNode(\'' + esc(id) + '\')">' +
+        arrow + ico +
+        '<span class="mesh-name" title="' + esc(n.name) + '">' + esc(n.name) + '</span>' +
+        trisHtml + eyeHtml +
+        '</div>'
+      );
+
+      if (hasKids && isExp) {
+        for (const cid of visKids) emit(cid, depth + 1);
+      }
+    }
+    for (const rid of hierData.roots) emit(rid, 0);
+    el.innerHTML = rows.length ? rows.join("") : '<div style="color:var(--muted);padding:12px">无匹配节点。</div>';
   }
-  window.__selMesh = idx => { selectedMeshIdx = (selectedMeshIdx === idx ? -1 : idx); renderMeshList(); };
-  window.__togMesh = idx => { if (glMeshes[idx]) glMeshes[idx].visible = !glMeshes[idx].visible; renderMeshList(); };
+
+  window.__togExp = id => {
+    if (expandedNodes.has(id)) expandedNodes.delete(id);
+    else expandedNodes.add(id);
+    renderMeshList();
+  };
+  window.__selNode = id => {
+    if (selectedNodeId === id) {
+      selectedNodeId = "";
+      selectedMeshSet = new Set();
+    } else {
+      selectedNodeId = id;
+      const list = (hierData && hierData.subtreeMeshes.get(id)) || [];
+      selectedMeshSet = new Set(list);
+    }
+    renderMeshList();
+  };
+  window.__togNode = id => {
+    if (!hierData) return;
+    const list = hierData.subtreeMeshes.get(id) || [];
+    if (!list.length) return;
+    const anyVis = list.some(mi => glMeshes[mi] && glMeshes[mi].visible);
+    const nextVis = !anyVis;
+    for (const mi of list) {
+      if (glMeshes[mi]) glMeshes[mi].visible = nextVis;
+    }
+    renderMeshList();
+  };
 
   function renderInspector() {
     const s = scene.stats;
@@ -753,8 +937,13 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       ja: ".vrca をドロップ、または「.vrca を開く」をクリック",
       ko: ".vrca 파일을 드롭하거나 「.vrca 열기」를 클릭하세요"
     },
-    "网格列表": { en: "Meshes", ja: "メッシュ一覧", ko: "메시 목록" },
-    "搜索网格名称...": { en: "Search meshes...", ja: "メッシュを検索...", ko: "메시 검색..." },
+    "场景层级": { en: "Hierarchy", ja: "ヒエラルキー", ko: "계층 구조" },
+    "搜索节点 / 网格名称...": { en: "Search hierarchy / meshes...", ja: "ノード・メッシュを検索...", ko: "노드 / 메시 검색..." },
+    "全部节点": { en: "All", ja: "すべて", ko: "전체" },
+    "仅含网格": { en: "Meshes", ja: "メッシュ", ko: "메시만" },
+    "折叠": { en: "Fold", ja: "折畳", ko: "접기" },
+    "展开": { en: "Expand", ja: "展開", ko: "펼치기" },
+    "无匹配节点。": { en: "No matching nodes.", ja: "一致するノードがありません。", ko: "일치하는 노드가 없습니다." },
     "尚未载入模型。": { en: "No avatar loaded.", ja: "モデル未読込。", ko: "로드된 아바타 없음." },
     "重置视角": { en: "Reset Cam", ja: "視点リセット", ko: "시점 초기화" },
     "贴图着色": { en: "Textured", ja: "テクスチャ", ko: "텍스처" },

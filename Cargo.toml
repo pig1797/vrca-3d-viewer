@@ -1,6 +1,6 @@
 [package]
 name = "vrca-3d-viewer"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Offline single-file VRChat Avatar (.vrca) 3D model viewer, texture browser & performance inspector (Rust + WebView2 + WebGL2)"
 license = "AGPL-3.0-only"

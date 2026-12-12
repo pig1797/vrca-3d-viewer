@@ -68,6 +68,22 @@ fn run_cli(args: &[String]) -> i32 {
             };
             match scene_extract::extract_avatar_scene(Path::new(p)) {
                 Ok(scene) => {
+                    let textured_materials = scene
+                        .materials
+                        .iter()
+                        .filter(|m| !m.main_tex_id.is_empty())
+                        .count();
+                    let render_textures_decoded = scene
+                        .textures
+                        .iter()
+                        .filter(|t| !t.render_url.is_empty())
+                        .count();
+                    let textured_submeshes: usize = scene
+                        .meshes
+                        .iter()
+                        .flat_map(|m| m.submeshes.iter())
+                        .filter(|sm| !sm.texture_id.is_empty())
+                        .count();
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json!({
@@ -80,7 +96,10 @@ fn run_cli(args: &[String]) -> i32 {
                             "meshes_count": scene.meshes.len(),
                             "nodes_count": scene.nodes.len(),
                             "materials_count": scene.materials.len(),
+                            "textured_materials": textured_materials,
+                            "textured_submeshes": textured_submeshes,
                             "textures_count": scene.textures.len(),
+                            "render_textures_decoded": render_textures_decoded,
                             "blendshape_meshes": scene.blendshapes.len(),
                         }))
                         .unwrap_or_default()

@@ -16,7 +16,7 @@ const MAX_RENDER_MESHES: usize = 256;
 const MAX_PREVIEW_TEXTURES: usize = 160;
 const MAX_TEX_DIM: usize = 8192;
 const MAX_TEX_BYTES: usize = 64 * 1024 * 1024;
-const RENDER_TEX_MAX_DIM: usize = 512;
+const RENDER_TEX_MAX_DIM: usize = 1024;
 const GALLERY_TEX_MAX_DIM: usize = 192;
 
 #[derive(Debug, Clone, Serialize)]
@@ -1166,52 +1166,121 @@ fn decode_mesh_buffers(
     Some((positions, normals, uvs, sub_indices))
 }
 
+fn unwrap_pair(v: &TtValue) -> Option<(&TtValue, &TtValue)> {
+    match v.unwrap_data() {
+        TtValue::Pair(p) => Some((&p.0, &p.1)),
+        TtValue::Object(_) => Some((v.get("first")?, v.get("second")?)),
+        _ => None,
+    }
+}
+
+fn tex_prop_priority(key: &str) -> u8 {
+    match key {
+        "_MainTex" | "_BaseMap" | "_Albedo" | "_BaseColorMap" | "_MainTex0" | "_Diffuse"
+        | "_DiffuseTex" | "_ColorTex" => return 100,
+        _ => {}
+    }
+    let low = key.to_ascii_lowercase();
+    let is_aux = low.contains("normal")
+        || low.contains("bump")
+        || low.contains("mask")
+        || low.contains("matcap")
+        || low.contains("shadow")
+        || low.contains("shade")
+        || low.contains("outline")
+        || low.contains("emission")
+        || low.contains("emissive")
+        || low.contains("rim")
+        || low.contains("metal")
+        || low.contains("rough")
+        || low.contains("smooth")
+        || low.contains("gloss")
+        || low.contains("occlusion")
+        || low.contains("ao")
+        || low.contains("alpha")
+        || low.contains("dissolve")
+        || low.contains("noise")
+        || low.contains("ramp")
+        || low.contains("lut")
+        || low.contains("gradient")
+        || low.contains("detail")
+        || low.contains("2nd")
+        || low.contains("3rd")
+        || low.contains("backface")
+        || low.contains("fur")
+        || low.contains("glitter")
+        || low.contains("sparkle")
+        || low.contains("audio");
+    if !is_aux
+        && (low.contains("maintex")
+            || low.contains("basemap")
+            || low.contains("albedo")
+            || low.contains("diffuse")
+            || low.contains("basecolor")
+            || low.contains("colortex"))
+    {
+        return 80;
+    }
+    if !is_aux && (low.contains("main") || low.contains("base") || low.contains("color")) {
+        return 50;
+    }
+    if !is_aux {
+        return 20;
+    }
+    5
+}
+
 fn parse_material_props(t: &TtValue) -> ([f32; 4], i64) {
     let mut color = [1.0f32, 1.0, 1.0, 1.0];
-    let mut main_tex_id = 0i64;
-    let mut fallback_tex_id = 0i64;
+    let mut best_tex_id = 0i64;
+    let mut best_prio = 0u8;
 
     if let Some(sp) = t.get("m_SavedProperties") {
         if let Some(colors) = sp.get("m_Colors").and_then(unwrap_array) {
-            for pair in colors {
-                let k = pair.get("first").and_then(|v| v.as_str()).unwrap_or_default();
-                if k == "_Color" || k == "_BaseColor" {
-                    if let Some(c) = pair.get("second") {
-                        color = [
-                            c.get("r").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
-                            c.get("g").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
-                            c.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
-                            c.get("a").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
-                        ];
+            for item in colors {
+                let Some((k_val, c)) = unwrap_pair(item) else {
+                    continue;
+                };
+                let k = k_val.as_str().unwrap_or_default();
+                if k == "_Color" || k == "_BaseColor" || k == "_MainColor" {
+                    let r = c.get("r").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let g = c.get("g").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let b = c.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let a = c.get("a").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    color = [
+                        r.clamp(0.0, 2.0),
+                        g.clamp(0.0, 2.0),
+                        b.clamp(0.0, 2.0),
+                        if a <= 0.01 { 1.0 } else { a.clamp(0.0, 1.0) },
+                    ];
+                    if k == "_Color" || k == "_BaseColor" {
+                        break;
                     }
-                    break;
                 }
             }
         }
         if let Some(texs) = sp.get("m_TexEnvs").and_then(unwrap_array) {
-            for pair in texs {
-                let k = pair.get("first").and_then(|v| v.as_str()).unwrap_or_default();
-                let tid = pair
-                    .get("second")
-                    .map(|s| read_pptr_id(s.get("m_Texture")))
-                    .unwrap_or(0);
+            for item in texs {
+                let Some((k_val, s)) = unwrap_pair(item) else {
+                    continue;
+                };
+                let k = k_val.as_str().unwrap_or_default();
+                let tid = read_pptr_id(s.get("m_Texture"));
                 if tid == 0 {
                     continue;
                 }
-                if k == "_MainTex" || k == "_BaseMap" || k == "_Albedo" {
-                    main_tex_id = tid;
-                    break;
-                }
-                if fallback_tex_id == 0 {
-                    fallback_tex_id = tid;
+                let prio = tex_prop_priority(&k);
+                if prio > best_prio {
+                    best_prio = prio;
+                    best_tex_id = tid;
+                    if prio == 100 {
+                        break;
+                    }
                 }
             }
         }
     }
-    if main_tex_id == 0 {
-        main_tex_id = fallback_tex_id;
-    }
-    (color, main_tex_id)
+    (color, best_tex_id)
 }
 
 fn unwrap_array(v: &TtValue) -> Option<&[TtValue]> {
