@@ -290,8 +290,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       <canvas id="glCanvas"></canvas>
       <div class="vp-toolbar">
         <button id="btnResetCam">重置视角</button>
-        <button id="btnModeToon" class="toggled">二次元 Toon</button>
-        <button id="btnModePbr">标准光照</button>
+        <button id="btnModeAuto" class="toggled">自动材质</button>
+        <button id="btnModeToon">强制二次元</button>
+        <button id="btnModePbr">强制 PBR</button>
         <button id="btnModeClay">白模</button>
         <button id="btnWire">线框</button>
         <button id="btnGrid" class="toggled">网格地面</button>
@@ -421,7 +422,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   let hierMode = "all"; // all | mesh
   let expandedNodes = new Set();
   let hierData = null;
-  let renderMode = "toon"; // toon | pbr | clay
+  let renderMode = "auto"; // auto | toon | pbr | clay
   let showWire = false;
   let showGrid = true;
   let autoSpin = false;
@@ -451,30 +452,56 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     layout(location=1) in vec3 aNorm;
     layout(location=2) in vec2 aUv;
     uniform mat4 uMvp;
+    uniform mat4 uView;
     out vec3 vNorm;
     out vec2 vUv;
     out vec3 vWorldPos;
+    out mat3 vViewRot;
     void main() {
       vWorldPos = aPos;
       vNorm = normalize(aNorm);
       vUv = aUv;
+      vViewRot = mat3(uView);
       gl_Position = uMvp * vec4(aPos, 1.0);
     }`, `#version 300 es
     precision highp float;
     in vec3 vNorm;
     in vec2 vUv;
     in vec3 vWorldPos;
+    in mat3 vViewRot;
     uniform sampler2D uTex;
     uniform sampler2D uBumpTex;
+    uniform sampler2D uMatCapTex;
+    uniform sampler2D uEmissionTex;
+    uniform sampler2D uAlphaMaskTex;
     uniform int uHasBump;
     uniform float uBumpScale;
+    uniform int uHasMatCap;
+    uniform vec4 uMatCapColor;
+    uniform float uMatCapBlend;
+    uniform int uHasEmission;
+    uniform vec3 uEmissionColor;
+    uniform int uHasAlphaMask;
+    uniform int uAlphaMaskMode;
+    uniform vec3 uShadowColor;
+    uniform float uShadowBorder;
+    uniform float uShadowBlur;
+    uniform float uMetallic;
+    uniform float uSmoothness;
     uniform float uAlphaCutoff;
+    uniform int uCutout;
     uniform int uTransparent;
+    uniform int uIsGlass;
     uniform vec4 uColor;
     uniform int uMode; // 0=toon, 1=clay, 2=wire, 3=pbr
     uniform vec3 uCamPos;
     uniform float uHighlight;
     out vec4 fragColor;
+
+    vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+    vec3 acesTone(vec3 x) {
+      return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    }
 
     vec3 applyNormalMap(vec3 N, vec3 pos, vec2 uv) {
       vec4 m = texture(uBumpTex, uv);
@@ -496,50 +523,113 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     }
 
     void main() {
-      vec3 n = normalize(vNorm);
-      if (!gl_FrontFacing) n = -n;
-      if (uHasBump == 1 && uMode != 2) {
-        n = applyNormalMap(n, vWorldPos, vUv);
-      }
-      vec3 v = normalize(uCamPos - vWorldPos);
-      vec3 l1 = normalize(vec3(0.45, 0.80, 0.70));
-      vec3 l2 = normalize(vec3(-0.65, 0.35, -0.50));
-      float ndl = dot(n, l1);
-      float d1 = max(ndl, 0.0);
-      float d2 = max(dot(n, l2), 0.0);
-      float hemi = 0.5 + 0.5 * n.y;
-      float ndv = max(dot(n, v), 0.0);
-      float rim = pow(1.0 - ndv, 3.2);
-      vec3 h = normalize(l1 + v);
-      float spec = pow(max(dot(n, h), 0.0), 32.0) * 0.22;
-
-      vec4 baseCol = vec4(0.84, 0.87, 0.92, 1.0);
       if (uMode == 2) {
         fragColor = vec4(0.22, 0.78, 1.0, 0.85);
         return;
       }
-      if (uMode == 0 || uMode == 3) {
-        vec4 tex = texture(uTex, vUv);
-        baseCol = tex * uColor;
-        if (uTransparent == 0 && baseCol.a < uAlphaCutoff) discard;
-        if (uTransparent == 1 && baseCol.a < 0.01) discard;
+      vec3 n = normalize(vNorm);
+      if (!gl_FrontFacing) n = -n;
+      if (uHasBump == 1) {
+        n = applyNormalMap(n, vWorldPos, vUv);
+      }
+      vec3 v = normalize(uCamPos - vWorldPos);
+      vec3 l1 = normalize(vec3(0.42, 0.78, 0.68));
+      vec3 l2 = normalize(vec3(-0.65, 0.30, -0.55));
+      float ndl = dot(n, l1);
+      float d1 = max(ndl, 0.0);
+      float d2 = max(dot(n, l2), 0.0);
+      float hemi = 0.5 + 0.5 * n.y;
+      float ndv = max(dot(n, v), 0.001);
+      float fresnel = pow(1.0 - ndv, 3.5);
+
+      vec4 tex = (uMode == 1) ? vec4(0.84, 0.87, 0.92, 1.0) : (texture(uTex, vUv) * uColor);
+      float alpha = tex.a;
+      if (uHasAlphaMask == 1 && uMode != 1) {
+        float am = texture(uAlphaMaskTex, vUv).r;
+        if (uAlphaMaskMode == 1) alpha = am;
+        else if (uAlphaMaskMode == 2) alpha *= am;
+        else alpha *= am;
+      }
+      if (uTransparent == 0) {
+        float cut = (uCutout == 1) ? max(uAlphaCutoff, 0.15) : 0.04;
+        if (alpha < cut) discard;
+      } else if (uIsGlass == 0 && alpha < 0.015) {
+        discard;
       }
 
+      vec3 albedo = toLinear(tex.rgb);
       vec3 lit;
+
       if (uMode == 0) {
-        float toonBand = smoothstep(-0.15, 0.28, ndl);
-        vec3 shadowTint = mix(vec3(0.76, 0.74, 0.82), vec3(1.0, 0.99, 0.98), toonBand);
-        lit = baseCol.rgb * shadowTint * (0.86 + 0.14 * hemi) + vec3(0.75, 0.85, 1.0) * (rim * 0.16) + vec3(spec * 0.55);
+        // LilToon-inspired Linear Anime Shading
+        float halfLam = ndl * 0.5 + 0.5;
+        float b = clamp(uShadowBorder, 0.05, 0.95);
+        float bl = max(uShadowBlur, 0.04);
+        float toonBand = smoothstep(b - bl, b + bl, halfLam);
+        vec3 shCol = toLinear(uShadowColor);
+        vec3 shade = mix(shCol, vec3(1.0), toonBand);
+        lit = albedo * shade * (0.88 + 0.14 * hemi);
+        // Subtle specular sheen + soft rim
+        vec3 h = normalize(l1 + v);
+        float spec = pow(max(dot(n, h), 0.0), mix(16.0, 96.0, uSmoothness)) * (0.06 + 0.28 * uSmoothness);
+        lit += vec3(spec) + vec3(0.55, 0.68, 0.92) * (fresnel * 0.10);
+      } else if (uMode == 3) {
+        // Western / Poiyomi / Unity Standard GGX PBR Shading
+        float rough = clamp(1.0 - uSmoothness, 0.06, 0.98);
+        float a2 = rough * rough * rough * rough;
+        vec3 h = normalize(l1 + v);
+        float ndh = max(dot(n, h), 0.0);
+        float vdh = max(dot(v, h), 0.0);
+        float denom = (ndh * ndh * (a2 - 1.0) + 1.0);
+        float D = a2 / (3.14159 * denom * denom + 1e-5);
+        vec3 F0 = mix(vec3(0.04), albedo, uMetallic);
+        vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+        vec3 kD = (vec3(1.0) - F) * (1.0 - uMetallic);
+        vec3 specDirect = D * F * 0.25 * d1;
+        // Studio environment IBL reflection
+        vec3 refl = reflect(-v, n);
+        vec3 envCol = mix(vec3(0.14, 0.16, 0.22), vec3(0.58, 0.66, 0.80), clamp(refl.y * 0.5 + 0.5, 0.0, 1.0));
+        envCol += vec3(0.85, 0.90, 1.0) * pow(max(dot(refl, l1), 0.0), mix(4.0, 48.0, uSmoothness)) * 0.65;
+        vec3 Fenv = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
+        lit = kD * albedo * (0.36 * hemi + 0.85 * d1 + 0.28 * d2) + specDirect + envCol * Fenv * (0.35 + 0.65 * uSmoothness);
       } else {
-        lit = baseCol.rgb * (0.48 * hemi + 0.62 * d1 + 0.25 * d2) + vec3(0.55, 0.72, 1.0) * (rim * 0.22) + vec3(spec);
+        // Clay mode
+        lit = albedo * (0.45 * hemi + 0.65 * d1 + 0.22 * d2) + vec3(0.45, 0.62, 0.95) * (fresnel * 0.16);
       }
+
+      // View-space Spherical MatCap (LilToon & Poiyomi)
+      if (uHasMatCap == 1 && uMode != 1) {
+        vec3 vn = normalize(vViewRot * n);
+        vec2 mcUv = clamp(vn.xy * 0.49 + 0.5, 0.01, 0.99);
+        vec3 mc = toLinear(texture(uMatCapTex, mcUv).rgb * uMatCapColor.rgb);
+        lit += mc * uMatCapBlend * 0.48;
+      }
+
+      // Self-illumination Emission
+      if (uMode != 1 && (uHasEmission == 1 || (uEmissionColor.r + uEmissionColor.g + uEmissionColor.b) > 0.05)) {
+        vec3 emTex = (uHasEmission == 1) ? toLinear(texture(uEmissionTex, vUv).rgb) : vec3(1.0);
+        lit += emTex * toLinear(max(uEmissionColor, vec3(0.0))) * 0.85;
+      }
+
+      // Realistic translucent Glass / Refraction lenses
+      float outA = 1.0;
+      if (uIsGlass == 1 && uMode != 1) {
+        vec3 h = normalize(l1 + v);
+        float glint = pow(max(dot(n, h), 0.0), 64.0) * 0.9;
+        lit = mix(lit, vec3(0.85, 0.92, 1.0), 0.35 * fresnel) + vec3(glint);
+        outA = clamp(0.14 + 0.52 * fresnel + glint * 0.5, 0.14, 0.72);
+      } else if (uTransparent == 1) {
+        outA = clamp(alpha, 0.04, 0.96);
+      }
+
+      // ACES Filmic Tone Mapping + Linear -> sRGB
+      vec3 finalCol = pow(acesTone(lit * 1.08), vec3(1.0 / 2.2));
 
       if (uHighlight > 0.5) {
         float selRim = pow(1.0 - ndv, 1.8);
-        lit = mix(lit, vec3(1.0, 0.56, 0.12), 0.22 + 0.55 * selRim);
+        finalCol = mix(finalCol, vec3(1.0, 0.56, 0.12), 0.22 + 0.55 * selRim);
       }
-      float outA = (uTransparent == 1) ? clamp(baseCol.a, 0.05, 0.96) : 1.0;
-      fragColor = vec4(lit, outA);
+      fragColor = vec4(finalCol, outA);
     }`);
 
   const outlineProg = makeProgram(`#version 300 es
@@ -674,12 +764,27 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         subs.push({
           eb,
           count: idx.length,
+          shaderKind: sm.shader_kind || "toon",
           color: sm.color || [1,1,1,1],
           texId: sm.texture_id,
           bumpId: sm.bump_texture_id || "",
           bumpScale: sm.bump_scale != null ? sm.bump_scale : 1.0,
-          alphaCutoff: sm.alpha_cutoff != null ? sm.alpha_cutoff : 0.08,
-          transparent: !!sm.transparent
+          matcapId: sm.matcap_texture_id || "",
+          matcapColor: sm.matcap_color || [1,1,1,1],
+          matcapBlend: sm.matcap_blend != null ? sm.matcap_blend : 0.0,
+          emissionId: sm.emission_texture_id || "",
+          emissionColor: sm.emission_color || [0,0,0],
+          alphaMaskId: sm.alpha_mask_id || "",
+          alphaMaskMode: sm.alpha_mask_mode || 0,
+          shadowColor: sm.shadow_color || [0.78, 0.74, 0.82],
+          shadowBorder: sm.shadow_border != null ? sm.shadow_border : 0.5,
+          shadowBlur: sm.shadow_blur != null ? sm.shadow_blur : 0.15,
+          metallic: sm.metallic != null ? sm.metallic : 0.0,
+          smoothness: sm.smoothness != null ? sm.smoothness : 0.35,
+          alphaCutoff: sm.alpha_cutoff != null ? sm.alpha_cutoff : 0.05,
+          cutout: !!sm.cutout,
+          transparent: !!sm.transparent,
+          isGlass: !!sm.is_glass
         });
       }
       glMeshes.push({ vao, buffers: bufs, subs, visible: m.active });
@@ -756,20 +861,39 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 
       gl.useProgram(meshProg);
       gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, "uMvp"), false, mvp);
+      gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, "uView"), false, view);
       gl.uniform3f(gl.getUniformLocation(meshProg, "uCamPos"), ex, ey, ez);
       const uTex = gl.getUniformLocation(meshProg, "uTex");
       const uBumpTex = gl.getUniformLocation(meshProg, "uBumpTex");
+      const uMatCapTex = gl.getUniformLocation(meshProg, "uMatCapTex");
+      const uEmissionTex = gl.getUniformLocation(meshProg, "uEmissionTex");
+      const uAlphaMaskTex = gl.getUniformLocation(meshProg, "uAlphaMaskTex");
       const uHasBump = gl.getUniformLocation(meshProg, "uHasBump");
       const uBumpScale = gl.getUniformLocation(meshProg, "uBumpScale");
+      const uHasMatCap = gl.getUniformLocation(meshProg, "uHasMatCap");
+      const uMatCapColor = gl.getUniformLocation(meshProg, "uMatCapColor");
+      const uMatCapBlend = gl.getUniformLocation(meshProg, "uMatCapBlend");
+      const uHasEmission = gl.getUniformLocation(meshProg, "uHasEmission");
+      const uEmissionColor = gl.getUniformLocation(meshProg, "uEmissionColor");
+      const uHasAlphaMask = gl.getUniformLocation(meshProg, "uHasAlphaMask");
+      const uAlphaMaskMode = gl.getUniformLocation(meshProg, "uAlphaMaskMode");
+      const uShadowColor = gl.getUniformLocation(meshProg, "uShadowColor");
+      const uShadowBorder = gl.getUniformLocation(meshProg, "uShadowBorder");
+      const uShadowBlur = gl.getUniformLocation(meshProg, "uShadowBlur");
+      const uMetallic = gl.getUniformLocation(meshProg, "uMetallic");
+      const uSmoothness = gl.getUniformLocation(meshProg, "uSmoothness");
       const uAlphaCutoff = gl.getUniformLocation(meshProg, "uAlphaCutoff");
+      const uCutout = gl.getUniformLocation(meshProg, "uCutout");
       const uTransparent = gl.getUniformLocation(meshProg, "uTransparent");
+      const uIsGlass = gl.getUniformLocation(meshProg, "uIsGlass");
       const uCol = gl.getUniformLocation(meshProg, "uColor");
       const uMode = gl.getUniformLocation(meshProg, "uMode");
       const uHi = gl.getUniformLocation(meshProg, "uHighlight");
       gl.uniform1i(uTex, 0);
       gl.uniform1i(uBumpTex, 1);
-
-      const modeInt = renderMode === "clay" ? 1 : (renderMode === "pbr" ? 3 : 0);
+      gl.uniform1i(uMatCapTex, 2);
+      gl.uniform1i(uEmissionTex, 3);
+      gl.uniform1i(uAlphaMaskTex, 4);
 
       const drawPass = (wantTrans) => {
         if (wantTrans) {
@@ -793,12 +917,39 @@ button:disabled { opacity: .45; cursor: not-allowed; }
             const hasB = !!(sm.bumpId && glTextures[sm.bumpId]);
             gl.activeTexture(gl.TEXTURE1);
             gl.bindTexture(gl.TEXTURE_2D, hasB ? glTextures[sm.bumpId] : whiteTex);
+            const hasMc = !!(sm.matcapId && glTextures[sm.matcapId] && sm.matcapBlend > 0.01);
+            gl.activeTexture(gl.TEXTURE2);
+            gl.bindTexture(gl.TEXTURE_2D, hasMc ? glTextures[sm.matcapId] : whiteTex);
+            const hasEm = !!(sm.emissionId && glTextures[sm.emissionId]);
+            gl.activeTexture(gl.TEXTURE3);
+            gl.bindTexture(gl.TEXTURE_2D, hasEm ? glTextures[sm.emissionId] : whiteTex);
+            const hasAm = !!(sm.alphaMaskId && glTextures[sm.alphaMaskId]);
+            gl.activeTexture(gl.TEXTURE4);
+            gl.bindTexture(gl.TEXTURE_2D, hasAm ? glTextures[sm.alphaMaskId] : whiteTex);
+
             gl.uniform1i(uHasBump, hasB ? 1 : 0);
             gl.uniform1f(uBumpScale, sm.bumpScale);
+            gl.uniform1i(uHasMatCap, hasMc ? 1 : 0);
+            gl.uniform4f(uMatCapColor, sm.matcapColor[0], sm.matcapColor[1], sm.matcapColor[2], sm.matcapColor[3]);
+            gl.uniform1f(uMatCapBlend, sm.matcapBlend);
+            gl.uniform1i(uHasEmission, hasEm ? 1 : 0);
+            gl.uniform3f(uEmissionColor, sm.emissionColor[0], sm.emissionColor[1], sm.emissionColor[2]);
+            gl.uniform1i(uHasAlphaMask, hasAm ? 1 : 0);
+            gl.uniform1i(uAlphaMaskMode, sm.alphaMaskMode);
+            gl.uniform3f(uShadowColor, sm.shadowColor[0], sm.shadowColor[1], sm.shadowColor[2]);
+            gl.uniform1f(uShadowBorder, sm.shadowBorder);
+            gl.uniform1f(uShadowBlur, sm.shadowBlur);
+            gl.uniform1f(uMetallic, sm.metallic);
+            gl.uniform1f(uSmoothness, sm.smoothness);
             gl.uniform1f(uAlphaCutoff, sm.alphaCutoff);
+            gl.uniform1i(uCutout, sm.cutout ? 1 : 0);
             gl.uniform1i(uTransparent, wantTrans ? 1 : 0);
+            gl.uniform1i(uIsGlass, sm.isGlass ? 1 : 0);
             gl.uniform4f(uCol, sm.color[0], sm.color[1], sm.color[2], sm.color[3]);
-            gl.uniform1i(uMode, modeInt);
+            const mInt = renderMode === "clay"
+              ? 1
+              : (renderMode === "pbr" ? 3 : (renderMode === "toon" ? 0 : (sm.shaderKind === "pbr" ? 3 : 0)));
+            gl.uniform1i(uMode, mInt);
             gl.drawElements(gl.TRIANGLES, sm.count, gl.UNSIGNED_INT, 0);
             if (showWire) {
               gl.uniform1i(uMode, 2);
@@ -852,10 +1003,12 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   document.getElementById("btnResetCam").onclick = resetCamera;
   function setRenderMode(mode) {
     renderMode = mode;
+    document.getElementById("btnModeAuto").classList.toggle("toggled", mode === "auto");
     document.getElementById("btnModeToon").classList.toggle("toggled", mode === "toon");
     document.getElementById("btnModePbr").classList.toggle("toggled", mode === "pbr");
     document.getElementById("btnModeClay").classList.toggle("toggled", mode === "clay");
   }
+  document.getElementById("btnModeAuto").onclick = () => setRenderMode("auto");
   document.getElementById("btnModeToon").onclick = () => setRenderMode("toon");
   document.getElementById("btnModePbr").onclick = () => setRenderMode("pbr");
   document.getElementById("btnModeClay").onclick = () => setRenderMode("clay");
@@ -1000,7 +1153,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       .map(([name, set]) => ({ name, vals: Array.from(set).sort((a, b) => a - b).slice(0, 12) }))
       .sort((a, b) => b.vals.length - a.vals.length || a.name.localeCompare(b.name));
     for (const p of wheelFxDirectParams) wheelMenuParamSet.add(p.name);
-    document.getElementById("fxDirectCount").textContent = wheelFxDirectParams.length + " FX";
+    const unl = sc.wheel.unlocked_sinks_count || 0;
+    document.getElementById("fxDirectCount").textContent =
+      (unl > 0 ? ("🔓已解锁" + unl + " · ") : "") + wheelFxDirectParams.length + " FX";
   }
 
   function checkFxCond(c, hasUserParamInTrans) {
@@ -1563,8 +1718,12 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     "无匹配节点。": { en: "No matching nodes.", ja: "一致するノードがありません。", ko: "일치하는 노드가 없습니다." },
     "尚未载入模型。": { en: "No avatar loaded.", ja: "モデル未読込。", ko: "로드된 아바타 없음." },
     "重置视角": { en: "Reset Cam", ja: "視点リセット", ko: "시점 초기화" },
-    "二次元 Toon": { en: "Anime Toon", ja: "トゥーン", ko: "애니 툰" },
-    "标准光照": { en: "Standard", ja: "標準ライト", ko: "표준 조명" },
+    "自动材质": { en: "Auto Mat", ja: "自動材質", ko: "자동 재질" },
+    "强制二次元": { en: "Force Toon", ja: "トゥーン固定", ko: "툰 고정" },
+    "强制 PBR": { en: "Force PBR", ja: "PBR固定", ko: "PBR 고정" },
+    "轮盘": { en: "Wheel", ja: "ホイール", ko: "휠" },
+    "直控": { en: "Direct FX", ja: "FX直控", ko: "FX 직접" },
+    "预览直通（忽略锁/隐藏门禁）": { en: "Preview Bypass (ignore lock gates)", ja: "プレビュー直通（ロック無視）", ko: "미리보기 직통 (잠금 무시)" },
     "白模": { en: "Clay", ja: "クレイ", ko: "클레이" },
     "线框": { en: "Wireframe", ja: "ワイヤー", ko: "와이어프레임" },
     "网格地面": { en: "Grid", ja: "グリッド", ko: "그리드" },

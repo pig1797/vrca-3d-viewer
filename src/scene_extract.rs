@@ -5,6 +5,7 @@ use crate::tex_decode::{
 };
 use crate::typetree::TtValue;
 use crate::unityfs::UnityFsBundle;
+use crate::v3_engine::analyze_v3_as_sinks_and_candidates;
 use crate::vrca_model::AvatarBundleModel;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -47,6 +48,7 @@ pub struct WheelPayload {
     pub menus: Vec<WheelMenuPayload>,
     pub params: Vec<WheelParamPayload>,
     pub fx_layers: Vec<FxLayerPayload>,
+    pub unlocked_sinks_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,12 +166,27 @@ pub struct SubMeshPayload {
     pub indices_b64: String,
     pub index_count: usize,
     pub material_id: String,
+    pub shader_kind: String, // "toon" | "pbr"
     pub color: [f32; 4],
     pub texture_id: String,
     pub bump_texture_id: String,
     pub bump_scale: f32,
+    pub matcap_texture_id: String,
+    pub matcap_color: [f32; 4],
+    pub matcap_blend: f32,
+    pub emission_texture_id: String,
+    pub emission_color: [f32; 3],
+    pub alpha_mask_id: String,
+    pub alpha_mask_mode: i32,
+    pub shadow_color: [f32; 3],
+    pub shadow_border: f32,
+    pub shadow_blur: f32,
+    pub metallic: f32,
+    pub smoothness: f32,
     pub alpha_cutoff: f32,
+    pub cutout: bool,
     pub transparent: bool,
+    pub is_glass: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,12 +243,28 @@ struct PendingMesh {
 #[derive(Clone)]
 struct ParsedMat {
     name: String,
+    shader_name: String,
+    shader_kind: String, // "toon" | "pbr"
     color: [f32; 4],
     main_tex_id: i64,
     bump_tex_id: i64,
     bump_scale: f32,
+    matcap_tex_id: i64,
+    matcap_color: [f32; 4],
+    matcap_blend: f32,
+    emission_tex_id: i64,
+    emission_color: [f32; 3],
+    alpha_mask_id: i64,
+    alpha_mask_mode: i32,
+    shadow_color: [f32; 3],
+    shadow_border: f32,
+    shadow_blur: f32,
+    metallic: f32,
+    smoothness: f32,
     alpha_cutoff: f32,
+    cutout: bool,
     transparent: bool,
+    is_glass: bool,
 }
 
 struct PendingTex {
@@ -293,6 +326,8 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
     let mut transforms: HashMap<i64, TransformData> = HashMap::new();
     let mut mesh_filters: HashMap<i64, i64> = HashMap::new();
     let mut renderers: Vec<RendererEntry> = Vec::new();
+    let mut shader_names: HashMap<i64, String> = HashMap::new();
+    let mut raw_materials: Vec<(i64, String, i64, TtValue)> = Vec::new();
     let mut mat_map: HashMap<i64, ParsedMat> = HashMap::new();
     let mut pending_meshes: HashMap<i64, PendingMesh> = HashMap::new();
     let mut pending_textures: Vec<PendingTex> = Vec::new();
@@ -385,8 +420,22 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
             21 => {
                 if let Ok(t) = asset.read_object(obj) {
                     let name = t.get("m_Name").and_then(|v| v.as_str()).unwrap_or_default();
-                    let pm = parse_material_props(&name, &t);
-                    mat_map.insert(pid, pm);
+                    let shader_id = read_pptr_id(t.get("m_Shader"));
+                    raw_materials.push((pid, name, shader_id, t));
+                }
+            }
+            48 => {
+                if let Ok(t) = asset.read_object(obj) {
+                    let sname = t
+                        .get("m_ParsedForm")
+                        .and_then(|pf| pf.get("m_Name"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| t.get("m_Name").and_then(|v| v.as_str()))
+                        .unwrap_or_default();
+                    if !sname.is_empty() {
+                        shader_names.insert(pid, sname);
+                    }
                 }
             }
             28 => {
@@ -433,6 +482,13 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         }
     }
 
+    // Parse Materials now that all Shader names (class_id=48) are known
+    for (pid, name, shader_id, t) in raw_materials {
+        let sname = shader_names.get(&shader_id).map(|s| s.as_str()).unwrap_or("");
+        let pm = parse_material_props(&name, sname, &t);
+        mat_map.insert(pid, pm);
+    }
+
     // Bind MeshFilter meshes onto MeshRenderers
     for r in &mut renderers {
         if r.mesh_id == 0 {
@@ -473,22 +529,25 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         }
     }
 
-    // Mark textures referenced by materials (albedo + normal) and radial menu icons
+    // Mark textures referenced by materials (albedo + normal + matcap + emission + alpha_mask) and radial menu icons
     let used_albedo_ids: HashSet<i64> = mat_map
         .values()
         .map(|m| m.main_tex_id)
         .filter(|&id| id != 0)
         .collect();
-    let used_bump_ids: HashSet<i64> = mat_map
-        .values()
-        .map(|m| m.bump_tex_id)
-        .filter(|&id| id != 0)
-        .collect();
+    let mut used_aux_ids: HashSet<i64> = HashSet::new();
+    for m in mat_map.values() {
+        for &id in &[m.bump_tex_id, m.matcap_tex_id, m.emission_tex_id, m.alpha_mask_id] {
+            if id != 0 {
+                used_aux_ids.insert(id);
+            }
+        }
+    }
     for pt in &mut pending_textures {
         if used_albedo_ids.contains(&pt.path_id) {
             pt.used_by_material = true;
         }
-        if used_bump_ids.contains(&pt.path_id) {
+        if used_aux_ids.contains(&pt.path_id) {
             pt.used_as_bump = true;
         }
         if icon_tex_ids.contains(&pt.path_id) {
@@ -736,42 +795,36 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
             mesh_tris += tri_n;
 
             let mat_id = r.material_ids.get(sm_i).copied().unwrap_or(0);
-            let (color, tex_id, bump_id, bump_scale, alpha_cutoff, transparent) = mat_map
-                .get(&mat_id)
-                .map(|m| {
-                    (
-                        m.color,
-                        m.main_tex_id,
-                        m.bump_tex_id,
-                        m.bump_scale,
-                        m.alpha_cutoff,
-                        m.transparent,
-                    )
-                })
-                .unwrap_or(([0.86, 0.88, 0.92, 1.0], 0, 0, 1.0, 0.08, false));
+            let id_or_empty = |v: i64| if v != 0 { v.to_string() } else { String::new() };
+            let pm_opt = mat_map.get(&mat_id);
 
             submeshes_out.push(SubMeshPayload {
                 indices_b64: B64.encode(u32_slice_as_bytes(&idx_vec)),
                 index_count: idx_vec.len(),
-                material_id: if mat_id != 0 {
-                    mat_id.to_string()
-                } else {
-                    String::new()
-                },
-                color,
-                texture_id: if tex_id != 0 {
-                    tex_id.to_string()
-                } else {
-                    String::new()
-                },
-                bump_texture_id: if bump_id != 0 {
-                    bump_id.to_string()
-                } else {
-                    String::new()
-                },
-                bump_scale,
-                alpha_cutoff,
-                transparent,
+                material_id: id_or_empty(mat_id),
+                shader_kind: pm_opt
+                    .map(|m| m.shader_kind.clone())
+                    .unwrap_or_else(|| "toon".to_string()),
+                color: pm_opt.map(|m| m.color).unwrap_or([0.86, 0.88, 0.92, 1.0]),
+                texture_id: pm_opt.map(|m| id_or_empty(m.main_tex_id)).unwrap_or_default(),
+                bump_texture_id: pm_opt.map(|m| id_or_empty(m.bump_tex_id)).unwrap_or_default(),
+                bump_scale: pm_opt.map(|m| m.bump_scale).unwrap_or(1.0),
+                matcap_texture_id: pm_opt.map(|m| id_or_empty(m.matcap_tex_id)).unwrap_or_default(),
+                matcap_color: pm_opt.map(|m| m.matcap_color).unwrap_or([1.0, 1.0, 1.0, 1.0]),
+                matcap_blend: pm_opt.map(|m| m.matcap_blend).unwrap_or(0.0),
+                emission_texture_id: pm_opt.map(|m| id_or_empty(m.emission_tex_id)).unwrap_or_default(),
+                emission_color: pm_opt.map(|m| m.emission_color).unwrap_or([0.0, 0.0, 0.0]),
+                alpha_mask_id: pm_opt.map(|m| id_or_empty(m.alpha_mask_id)).unwrap_or_default(),
+                alpha_mask_mode: pm_opt.map(|m| m.alpha_mask_mode).unwrap_or(0),
+                shadow_color: pm_opt.map(|m| m.shadow_color).unwrap_or([0.78, 0.74, 0.82]),
+                shadow_border: pm_opt.map(|m| m.shadow_border).unwrap_or(0.5),
+                shadow_blur: pm_opt.map(|m| m.shadow_blur).unwrap_or(0.15),
+                metallic: pm_opt.map(|m| m.metallic).unwrap_or(0.0),
+                smoothness: pm_opt.map(|m| m.smoothness).unwrap_or(0.35),
+                alpha_cutoff: pm_opt.map(|m| m.alpha_cutoff).unwrap_or(0.05),
+                cutout: pm_opt.map(|m| m.cutout).unwrap_or(false),
+                transparent: pm_opt.map(|m| m.transparent).unwrap_or(false),
+                is_glass: pm_opt.map(|m| m.is_glass).unwrap_or(false),
             });
         }
 
@@ -1383,15 +1436,38 @@ fn tex_prop_priority(key: &str) -> u8 {
     5
 }
 
-fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
+fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> ParsedMat {
     let mut color = [1.0f32, 1.0, 1.0, 1.0];
     let mut best_tex_id = 0i64;
     let mut best_prio = 0u8;
     let mut bump_tex_id = 0i64;
     let mut bump_prio = 0u8;
     let mut bump_scale = 1.0f32;
+
+    let mut matcap_tex_id = 0i64;
+    let mut matcap_color = [1.0f32, 1.0, 1.0, 1.0];
+    let mut matcap_blend = 0.0f32;
+    let mut use_matcap = false;
+
+    let mut emission_tex_id = 0i64;
+    let mut emission_color = [0.0f32, 0.0, 0.0];
+    let mut use_emission = false;
+
+    let mut alpha_mask_id = 0i64;
+    let mut alpha_mask_mode = 0i32;
+
+    let mut shadow_color = [0.78f32, 0.74, 0.82];
+    let mut shadow_border = 0.5f32;
+    let mut shadow_blur = 0.15f32;
+    let mut has_toon_props = false;
+
+    let mut metallic = 0.0f32;
+    let mut smoothness = 0.35f32;
+    let mut has_pbr_props = false;
+
     let mut alpha_cutoff = 0.05f32;
     let mut explicit_trans_flag = false;
+    let mut explicit_cutout_flag = false;
 
     let render_queue = t
         .get("m_CustomRenderQueue")
@@ -1399,6 +1475,20 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
         .unwrap_or(-1);
 
     let low_name = mat_name.to_ascii_lowercase();
+    let low_shader = shader_name.to_ascii_lowercase();
+
+    let shader_is_transparent = low_shader.contains("transparent")
+        || low_shader.contains("refraction")
+        || low_shader.contains("gem")
+        || low_shader.contains("fade")
+        || low_shader.contains("glass")
+        || low_shader.contains("particles")
+        || low_shader.contains("additive");
+    let shader_is_cutout = low_shader.contains("cutout") || low_shader.contains("alphatest");
+    let shader_is_glass = low_shader.contains("refraction")
+        || low_shader.contains("gem")
+        || low_shader.contains("glass");
+
     let is_core_opaque = low_name.contains("face")
         || low_name.contains("skin")
         || low_name.contains("body")
@@ -1417,17 +1507,24 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
         || low_name.contains("horn")
         || low_name.contains("tail");
 
-    let is_name_trans = !is_core_opaque
-        && (low_name.contains("glass")
-            || low_name.contains("lens")
-            || low_name.contains("blush")
-            || low_name.contains("cheek")
-            || low_name.contains("aura")
-            || low_name.contains("halo")
-            || low_name.contains("transparent")
-            || low_name.contains("clear")
-            || low_name.contains("water")
-            || low_name.contains("ghost"));
+    let name_is_glass = low_name.contains("glass")
+        || low_name.contains("lens")
+        || low_name.contains("goggle")
+        || low_name.contains("spectacle")
+        || low_name.contains("megane")
+        || mat_name.contains("眼镜")
+        || mat_name.contains("镜片");
+
+    let is_name_trans = name_is_glass
+        || (!is_core_opaque
+            && (low_name.contains("blush")
+                || low_name.contains("cheek")
+                || low_name.contains("aura")
+                || low_name.contains("halo")
+                || low_name.contains("transparent")
+                || low_name.contains("clear")
+                || low_name.contains("water")
+                || low_name.contains("ghost")));
 
     if let Some(sp) = t.get("m_SavedProperties") {
         if let Some(floats) = sp.get("m_Floats").and_then(unwrap_array) {
@@ -1438,20 +1535,56 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
                 let k = k_val.as_str().unwrap_or_default();
                 let fv = f_val.as_f64().unwrap_or(0.0) as f32;
                 match k.as_str() {
-                    "_BumpScale" | "_NormalScale" => {
-                        bump_scale = fv.clamp(0.0, 3.0);
-                    }
+                    "_BumpScale" | "_NormalScale" => bump_scale = fv.clamp(0.0, 3.0),
                     "_Cutoff" | "_AlphaCutoff" | "_AlphaClipThreshold" => {
                         alpha_cutoff = fv.clamp(0.01, 0.90);
                     }
                     "_Mode" | "_RenderingMode" => {
                         if fv >= 1.9 {
                             explicit_trans_flag = true;
+                        } else if (fv - 1.0).abs() < 0.2 {
+                            explicit_cutout_flag = true;
                         }
                     }
                     "_Surface" | "_TransparentMode" => {
                         if fv >= 0.9 {
                             explicit_trans_flag = true;
+                        }
+                    }
+                    "_UseShadow" => {
+                        if fv >= 0.5 {
+                            has_toon_props = true;
+                        }
+                    }
+                    "_ShadowBorder" => {
+                        shadow_border = fv.clamp(0.0, 1.0);
+                        has_toon_props = true;
+                    }
+                    "_ShadowBlur" => shadow_blur = fv.clamp(0.02, 1.0),
+                    "_UseMatCap" | "_MatcapEnable" => {
+                        if fv >= 0.5 {
+                            use_matcap = true;
+                        }
+                    }
+                    "_MatCapBlend" | "_MatcapBlend" | "_MatCapStrength" => {
+                        matcap_blend = fv.clamp(0.0, 1.0);
+                    }
+                    "_UseEmission" | "_EnableEmission" | "_EmissionEnabled" => {
+                        if fv >= 0.5 {
+                            use_emission = true;
+                        }
+                    }
+                    "_AlphaMaskMode" => alpha_mask_mode = fv.round() as i32,
+                    "_Metallic" => {
+                        metallic = fv.clamp(0.0, 1.0);
+                        if metallic > 0.15 {
+                            has_pbr_props = true;
+                        }
+                    }
+                    "_Glossiness" | "_Smoothness" => {
+                        smoothness = fv.clamp(0.0, 1.0);
+                        if smoothness > 0.45 {
+                            has_pbr_props = true;
                         }
                     }
                     _ => {}
@@ -1464,20 +1597,33 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
                     continue;
                 };
                 let k = k_val.as_str().unwrap_or_default();
-                if k == "_Color" || k == "_BaseColor" || k == "_MainColor" {
-                    let r = c.get("r").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-                    let g = c.get("g").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-                    let b = c.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-                    let a = c.get("a").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-                    color = [
-                        r.clamp(0.0, 2.0),
-                        g.clamp(0.0, 2.0),
-                        b.clamp(0.0, 2.0),
-                        if a <= 0.01 { 1.0 } else { a.clamp(0.0, 1.0) },
-                    ];
-                    if k == "_Color" || k == "_BaseColor" {
-                        break;
+                let r = c.get("r").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                let g = c.get("g").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                let b = c.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                let a = c.get("a").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                match k.as_str() {
+                    "_Color" | "_BaseColor" | "_MainColor" => {
+                        color = [
+                            r.clamp(0.0, 2.0),
+                            g.clamp(0.0, 2.0),
+                            b.clamp(0.0, 2.0),
+                            if a <= 0.005 { 1.0 } else { a.clamp(0.0, 1.0) },
+                        ];
                     }
+                    "_ShadowColor" | "_1st_ShadeColor" | "_ShadeColor" => {
+                        shadow_color = [r.clamp(0.15, 1.0), g.clamp(0.15, 1.0), b.clamp(0.15, 1.0)];
+                        has_toon_props = true;
+                    }
+                    "_MatCapColor" | "_MatcapColor" => {
+                        matcap_color = [r.clamp(0.0, 2.0), g.clamp(0.0, 2.0), b.clamp(0.0, 2.0), a.clamp(0.0, 1.0)];
+                    }
+                    "_EmissionColor" => {
+                        emission_color = [r.clamp(0.0, 3.0), g.clamp(0.0, 3.0), b.clamp(0.0, 3.0)];
+                        if r + g + b > 0.08 {
+                            use_emission = true;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1510,22 +1656,86 @@ fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
                     bump_prio = bp;
                     bump_tex_id = tid;
                 }
+                if (k == "_MatCapTex" || k == "_Matcap" || k == "_MatcapTex") && matcap_tex_id == 0 {
+                    matcap_tex_id = tid;
+                }
+                if (k == "_EmissionMap" || k == "_EmissiveTex") && emission_tex_id == 0 {
+                    emission_tex_id = tid;
+                }
+                if k == "_AlphaMask" && alpha_mask_id == 0 {
+                    alpha_mask_id = tid;
+                }
+                if k == "_MetallicGlossMap" || k == "_MetallicMap" || k == "_SpecGlossMap" {
+                    has_pbr_props = true;
+                }
             }
         }
     }
 
-    let transparent = color[3] < 0.95
+    if !use_matcap {
+        matcap_tex_id = 0;
+        matcap_blend = 0.0;
+    } else if matcap_tex_id != 0 && matcap_blend <= 0.01 {
+        matcap_blend = 0.65;
+    }
+    if !use_emission {
+        emission_tex_id = 0;
+        emission_color = [0.0, 0.0, 0.0];
+    }
+
+    let is_glass = shader_is_glass || name_is_glass;
+    let transparent = is_glass
+        || color[3] < 0.95
         || is_name_trans
-        || (!is_core_opaque && render_queue >= 3000 && explicit_trans_flag);
+        || (!is_core_opaque && (shader_is_transparent || (render_queue >= 3000 && explicit_trans_flag)));
+    let cutout = !transparent && (shader_is_cutout || explicit_cutout_flag || alpha_mask_mode >= 1);
+
+    // Per-material auto routing: JP Toon (lilToon/MToon/UTS) vs Western PBR (Standard/URP/Poiyomi PBR)
+    let shader_kind = if low_shader.contains("liltoon")
+        || low_shader.contains("mtoon")
+        || low_shader.contains("uts")
+        || low_shader.contains("arktoon")
+    {
+        if metallic > 0.55 && smoothness > 0.6 {
+            "pbr"
+        } else {
+            "toon"
+        }
+    } else if low_shader.contains("standard")
+        || low_shader.contains("universal")
+        || low_shader.contains("urp/lit")
+        || low_shader.contains("poiyomi")
+        || (has_pbr_props && !has_toon_props)
+    {
+        "pbr"
+    } else {
+        "toon"
+    };
 
     ParsedMat {
         name: mat_name.to_string(),
+        shader_name: shader_name.to_string(),
+        shader_kind: shader_kind.to_string(),
         color,
         main_tex_id: best_tex_id,
         bump_tex_id,
         bump_scale,
+        matcap_tex_id,
+        matcap_color,
+        matcap_blend,
+        emission_tex_id,
+        emission_color,
+        alpha_mask_id,
+        alpha_mask_mode,
+        shadow_color,
+        shadow_border,
+        shadow_blur,
+        metallic,
+        smoothness,
         alpha_cutoff,
+        cutout,
         transparent,
+        is_glass,
     }
 }
 
@@ -1643,6 +1853,40 @@ fn build_wheel_payload(
         }
         if !ms.is_empty() {
             hash_to_meshes.insert(h, ms);
+        }
+    }
+
+    // Reuse vrca-local-analyzer v3 engine to auto-detect & unlock password/gate sinks IN MEMORY for 3D preview
+    let (v3_sinks, _v3_cands) = analyze_v3_as_sinks_and_candidates(vm);
+    let mut unlock_map: HashMap<(i64, usize), usize> = HashMap::new();
+    let mut unlocked_param_overrides: HashMap<String, f32> = HashMap::new();
+    for sink in &v3_sinks {
+        unlock_map.insert((sink.controller_path_id, sink.machine_index), sink.unlock_state);
+        if let Some(ctrl) = vm.controllers.iter().find(|c| c.path_id == sink.controller_path_id) {
+            if let Some(mach) = ctrl.machines.get(sink.machine_index) {
+                if let Some(ust) = mach.states.get(sink.unlock_state) {
+                    for op in &ust.driver_ops {
+                        if op.op_type == 0 && !op.dest_name.is_empty() {
+                            unlocked_param_overrides.insert(op.dest_name.clone(), op.value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let unlocked_sinks_count = unlock_map.len();
+    for p in &mut params {
+        if let Some(&ov) = unlocked_param_overrides.get(&p.name) {
+            p.default_value = ov;
+        }
+    }
+    for (pname, val) in &unlocked_param_overrides {
+        if !known_params.contains(pname) {
+            params.push(WheelParamPayload {
+                name: pname.clone(),
+                value_type: 1,
+                default_value: *val,
+            });
         }
     }
 
@@ -1797,9 +2041,13 @@ fn build_wheel_payload(
                     Some(FxTransPayload { dest, conds })
                 })
                 .collect();
+            let effective_default = unlock_map
+                .get(&(ctrl.path_id, mach.machine_index))
+                .copied()
+                .unwrap_or(mach.default_state);
             fx_layers.push(FxLayerPayload {
                 name: mach.layer_name.clone(),
-                default_state: mach.default_state,
+                default_state: effective_default,
                 states: states_out,
                 any_transitions,
             });
@@ -1811,6 +2059,7 @@ fn build_wheel_payload(
         menus,
         params,
         fx_layers,
+        unlocked_sinks_count,
     })
 }
 

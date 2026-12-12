@@ -1,9 +1,12 @@
 mod scene_extract;
 mod serialized_file;
+mod sink_slicer;
+mod solver_unlock;
 mod tex_decode;
 mod typetree;
 mod ui_html;
 mod unityfs;
+mod v3_engine;
 mod vrca_model;
 
 use serde::Deserialize;
@@ -155,6 +158,35 @@ fn run_cli(args: &[String]) -> i32 {
                         .as_ref()
                         .map(|w| w.fx_layers.len())
                         .unwrap_or(0);
+                    let unlocked_sinks_count = scene
+                        .wheel
+                        .as_ref()
+                        .map(|w| w.unlocked_sinks_count)
+                        .unwrap_or(0);
+                    let pbr_submeshes: usize = scene
+                        .meshes
+                        .iter()
+                        .flat_map(|m| m.submeshes.iter())
+                        .filter(|sm| sm.shader_kind == "pbr")
+                        .count();
+                    let toon_submeshes: usize = scene
+                        .meshes
+                        .iter()
+                        .flat_map(|m| m.submeshes.iter())
+                        .filter(|sm| sm.shader_kind == "toon")
+                        .count();
+                    let matcap_submeshes: usize = scene
+                        .meshes
+                        .iter()
+                        .flat_map(|m| m.submeshes.iter())
+                        .filter(|sm| !sm.matcap_texture_id.is_empty())
+                        .count();
+                    let emission_submeshes: usize = scene
+                        .meshes
+                        .iter()
+                        .flat_map(|m| m.submeshes.iter())
+                        .filter(|sm| !sm.emission_texture_id.is_empty())
+                        .count();
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json!({
@@ -169,13 +201,18 @@ fn run_cli(args: &[String]) -> i32 {
                             "materials_count": scene.materials.len(),
                             "textured_materials": textured_materials,
                             "textured_submeshes": textured_submeshes,
+                            "toon_submeshes": toon_submeshes,
+                            "pbr_submeshes": pbr_submeshes,
                             "bump_mapped_submeshes": bump_mapped_submeshes,
+                            "matcap_submeshes": matcap_submeshes,
+                            "emission_submeshes": emission_submeshes,
                             "transparent_submeshes": transparent_submeshes,
                             "textures_count": scene.textures.len(),
                             "render_textures_decoded": render_textures_decoded,
                             "blendshape_meshes": scene.blendshapes.len(),
                             "wheel_menus_count": wheel_menus_count,
                             "fx_toggle_layers_count": fx_toggle_layers_count,
+                            "unlocked_sinks_count": unlocked_sinks_count,
                         }))
                         .unwrap_or_default()
                     );
