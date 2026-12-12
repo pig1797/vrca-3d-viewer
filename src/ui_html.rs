@@ -111,7 +111,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 }
 .mesh-row:hover { background: var(--panel2); }
 .mesh-row.sel { background: rgba(59,130,246,.22); border-color: rgba(59,130,246,.5); }
-.mesh-row.off { opacity: .45; }
+.mesh-row.off { opacity: .62; }
+.mesh-row.off .mesh-name { text-decoration: line-through; color: #64748b; }
 .tree-arrow {
   width: 14px; height: 16px; display: inline-flex; align-items: center; justify-content: center;
   color: var(--muted); font-size: 10px; flex-shrink: 0; border-radius: 3px;
@@ -127,7 +128,11 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .mesh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .mesh-tris { font-size: 10px; color: var(--muted); font-family: Consolas, monospace; flex-shrink: 0; }
 .eye-btn {
-  padding: 1px 5px; font-size: 10.5px; border-radius: 4px; background: var(--bg); flex-shrink: 0;
+  padding: 2px 7px; font-size: 10.5px; border-radius: 999px; flex-shrink: 0; font-weight: 600;
+  border: 1px solid rgba(34,211,238,.45); background: rgba(6,182,212,.16); color: #67e8f9;
+}
+.eye-btn.is-off {
+  border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.14); color: #fca5a5;
 }
 .hier-tools {
   display: flex; align-items: center; gap: 5px; margin-top: 6px;
@@ -135,6 +140,33 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .hier-tools button {
   flex: 1; padding: 3px 6px; font-size: 11px; border-radius: 5px;
 }
+
+/* VRChat Radial Wheel Overlay */
+.wheel-overlay {
+  position: absolute; right: 16px; bottom: 44px; z-index: 15;
+  display: none; flex-direction: column; align-items: center; gap: 8px;
+  background: rgba(11,15,24,.88); backdrop-filter: blur(10px);
+  border: 1px solid rgba(56,189,248,.38); border-radius: 16px; padding: 12px 14px;
+  box-shadow: 0 12px 36px rgba(0,0,0,.55); width: 320px;
+}
+.wheel-overlay.show { display: flex; }
+.wheel-head {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 12px; font-weight: 600; color: #e2e8f0;
+}
+.wheel-crumb {
+  font-size: 11px; color: var(--cyan); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
+}
+.wheel-svg { width: 280px; height: 280px; user-select: none; }
+.wheel-slice { cursor: pointer; transition: filter .12s; }
+.wheel-slice:hover { filter: brightness(1.22); }
+.wheel-radial-bar {
+  width: 100%; display: none; align-items: center; gap: 8px;
+  background: rgba(20,27,40,.9); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+  font-size: 11px;
+}
+.wheel-radial-bar.show { display: flex; }
+.wheel-radial-bar input[type=range] { flex: 1; accent-color: #22d3ee; }
 
 .tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--border); }
 .tab-btn {
@@ -237,12 +269,27 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       <canvas id="glCanvas"></canvas>
       <div class="vp-toolbar">
         <button id="btnResetCam">重置视角</button>
-        <button id="btnModeShade" class="toggled">贴图着色</button>
+        <button id="btnModeToon" class="toggled">二次元 Toon</button>
+        <button id="btnModePbr">标准光照</button>
         <button id="btnModeClay">白模</button>
         <button id="btnWire">线框</button>
         <button id="btnGrid" class="toggled">网格地面</button>
         <button id="btnSpin">自动旋转</button>
         <button id="btnShowAll">全部显示</button>
+        <button id="btnWheel">轮盘操控 (R)</button>
+      </div>
+      <div class="wheel-overlay" id="wheelOverlay">
+        <div class="wheel-head">
+          <span class="wheel-crumb" id="wheelCrumb">Expression Menu</span>
+          <button id="btnWheelReset" style="padding:2px 7px;font-size:11px">重置</button>
+          <button id="btnWheelClose" style="padding:2px 7px;font-size:11px">✕</button>
+        </div>
+        <svg class="wheel-svg" id="wheelSvg" viewBox="-150 -150 300 300"></svg>
+        <div class="wheel-radial-bar" id="wheelRadialBar">
+          <span id="wheelRadialName" style="max-width:95px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+          <input type="range" id="wheelRadialInput" min="0" max="1" step="0.01" value="0" />
+          <span id="wheelRadialVal" style="font-family:Consolas,monospace;width:34px;text-align:right">0%</span>
+        </div>
       </div>
       <div class="vp-empty" id="vpEmpty">
         <h2>拖入 .vrca 文件立即 3D 预览</h2>
@@ -342,7 +389,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   let hierMode = "all"; // all | mesh
   let expandedNodes = new Set();
   let hierData = null;
-  let renderMode = "shade"; // shade | clay
+  let renderMode = "toon"; // toon | pbr | clay
   let showWire = false;
   let showGrid = true;
   let autoSpin = false;
@@ -386,33 +433,97 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     in vec2 vUv;
     in vec3 vWorldPos;
     uniform sampler2D uTex;
+    uniform sampler2D uBumpTex;
+    uniform int uHasBump;
+    uniform float uBumpScale;
+    uniform float uAlphaCutoff;
+    uniform int uTransparent;
     uniform vec4 uColor;
-    uniform int uMode;
+    uniform int uMode; // 0=toon, 1=clay, 2=wire, 3=pbr
     uniform vec3 uCamPos;
     uniform float uHighlight;
     out vec4 fragColor;
+
+    vec3 applyNormalMap(vec3 N, vec3 pos, vec2 uv) {
+      vec4 m = texture(uBumpTex, uv);
+      vec2 xy = (m.b < 0.12 || m.a < 0.96) ? (vec2(m.a, m.g) * 2.0 - 1.0) : (m.rg * 2.0 - 1.0);
+      xy *= uBumpScale;
+      float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+      vec3 mapN = normalize(vec3(xy, z));
+      vec3 dp1 = dFdx(pos);
+      vec3 dp2 = dFdy(pos);
+      vec2 duv1 = dFdx(uv);
+      vec2 duv2 = dFdy(uv);
+      vec3 dp2perp = cross(dp2, N);
+      vec3 dp1perp = cross(N, dp1);
+      vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+      vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+      float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+      mat3 TBN = mat3(T * invmax, B * invmax, N);
+      return normalize(TBN * mapN);
+    }
+
     void main() {
       vec3 n = normalize(vNorm);
       if (!gl_FrontFacing) n = -n;
+      if (uHasBump == 1 && uMode != 2) {
+        n = applyNormalMap(n, vWorldPos, vUv);
+      }
       vec3 v = normalize(uCamPos - vWorldPos);
-      vec3 l1 = normalize(vec3(0.55, 0.85, 0.65));
-      vec3 l2 = normalize(vec3(-0.6, 0.3, -0.5));
-      float d1 = max(dot(n, l1), 0.0);
-      float d2 = max(dot(n, l2), 0.0) * 0.35;
-      float hemi = 0.55 + 0.45 * n.y;
-      float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.28;
+      vec3 l1 = normalize(vec3(0.45, 0.80, 0.70));
+      vec3 l2 = normalize(vec3(-0.65, 0.35, -0.50));
+      float ndl = dot(n, l1);
+      float d1 = max(ndl, 0.0);
+      float d2 = max(dot(n, l2), 0.0);
+      float hemi = 0.5 + 0.5 * n.y;
+      float ndv = max(dot(n, v), 0.0);
+      float rim = pow(1.0 - ndv, 3.2);
+      vec3 h = normalize(l1 + v);
+      float spec = pow(max(dot(n, h), 0.0), 32.0) * 0.22;
+
       vec4 baseCol = vec4(0.84, 0.87, 0.92, 1.0);
-      if (uMode == 0) {
-        vec4 tex = texture(uTex, vUv);
-        if (tex.a < 0.08) discard;
-        baseCol = tex * uColor;
-      } else if (uMode == 2) {
+      if (uMode == 2) {
         fragColor = vec4(0.22, 0.78, 1.0, 0.85);
         return;
       }
-      vec3 lit = baseCol.rgb * (0.64 * hemi + 0.44 * d1 + 0.18 * d2) + vec3(0.45, 0.65, 1.0) * rim;
-      if (uHighlight > 0.5) lit = mix(lit, vec3(0.25, 0.75, 1.0), 0.35);
-      fragColor = vec4(lit, 1.0);
+      if (uMode == 0 || uMode == 3) {
+        vec4 tex = texture(uTex, vUv);
+        baseCol = tex * uColor;
+        if (uTransparent == 0 && baseCol.a < uAlphaCutoff) discard;
+        if (uTransparent == 1 && baseCol.a < 0.01) discard;
+      }
+
+      vec3 lit;
+      if (uMode == 0) {
+        float toonBand = smoothstep(-0.15, 0.28, ndl);
+        vec3 shadowTint = mix(vec3(0.76, 0.74, 0.82), vec3(1.0, 0.99, 0.98), toonBand);
+        lit = baseCol.rgb * shadowTint * (0.86 + 0.14 * hemi) + vec3(0.75, 0.85, 1.0) * (rim * 0.16) + vec3(spec * 0.55);
+      } else {
+        lit = baseCol.rgb * (0.48 * hemi + 0.62 * d1 + 0.25 * d2) + vec3(0.55, 0.72, 1.0) * (rim * 0.22) + vec3(spec);
+      }
+
+      if (uHighlight > 0.5) {
+        float selRim = pow(1.0 - ndv, 1.8);
+        lit = mix(lit, vec3(1.0, 0.56, 0.12), 0.22 + 0.55 * selRim);
+      }
+      float outA = (uTransparent == 1) ? clamp(baseCol.a, 0.05, 0.96) : 1.0;
+      fragColor = vec4(lit, outA);
+    }`);
+
+  const outlineProg = makeProgram(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aNorm;
+    uniform mat4 uMvp;
+    uniform float uWidth;
+    void main() {
+      vec3 p = aPos + normalize(aNorm) * uWidth;
+      gl_Position = uMvp * vec4(p, 1.0);
+    }`, `#version 300 es
+    precision highp float;
+    out vec4 fragColor;
+    void main() {
+      fragColor = vec4(1.0, 0.56, 0.12, 1.0);
     }`);
 
   const gridProg = makeProgram(`#version 300 es
@@ -528,7 +639,16 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         bufs.push(eb);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, eb);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
-        subs.push({ eb, count: idx.length, color: sm.color || [1,1,1,1], texId: sm.texture_id });
+        subs.push({
+          eb,
+          count: idx.length,
+          color: sm.color || [1,1,1,1],
+          texId: sm.texture_id,
+          bumpId: sm.bump_texture_id || "",
+          bumpScale: sm.bump_scale != null ? sm.bump_scale : 1.0,
+          alphaCutoff: sm.alpha_cutoff != null ? sm.alpha_cutoff : 0.08,
+          transparent: !!sm.transparent
+        });
       }
       glMeshes.push({ vao, buffers: bufs, subs, visible: m.active });
     }
@@ -581,33 +701,84 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     }
 
     if (glMeshes.length) {
+      // Pass 0: Unity-style Orange Selection Outline (back-face extruded hull)
+      if (selectedMeshSet.size > 0) {
+        gl.useProgram(outlineProg);
+        gl.uniformMatrix4fv(gl.getUniformLocation(outlineProg, "uMvp"), false, mvp);
+        gl.uniform1f(gl.getUniformLocation(outlineProg, "uWidth"), Math.max(0.0018, cam.dist * 0.0036));
+        gl.enable(gl.CULL_FACE);
+        gl.cullFace(gl.FRONT);
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+        for (const idx of selectedMeshSet) {
+          const m = glMeshes[idx];
+          if (!m || !m.visible) continue;
+          gl.bindVertexArray(m.vao);
+          for (const sm of m.subs) {
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sm.eb);
+            gl.drawElements(gl.TRIANGLES, sm.count, gl.UNSIGNED_INT, 0);
+          }
+        }
+        gl.disable(gl.CULL_FACE);
+      }
+
       gl.useProgram(meshProg);
       gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, "uMvp"), false, mvp);
       gl.uniform3f(gl.getUniformLocation(meshProg, "uCamPos"), ex, ey, ez);
       const uTex = gl.getUniformLocation(meshProg, "uTex");
+      const uBumpTex = gl.getUniformLocation(meshProg, "uBumpTex");
+      const uHasBump = gl.getUniformLocation(meshProg, "uHasBump");
+      const uBumpScale = gl.getUniformLocation(meshProg, "uBumpScale");
+      const uAlphaCutoff = gl.getUniformLocation(meshProg, "uAlphaCutoff");
+      const uTransparent = gl.getUniformLocation(meshProg, "uTransparent");
       const uCol = gl.getUniformLocation(meshProg, "uColor");
       const uMode = gl.getUniformLocation(meshProg, "uMode");
       const uHi = gl.getUniformLocation(meshProg, "uHighlight");
-      gl.activeTexture(gl.TEXTURE0);
       gl.uniform1i(uTex, 0);
+      gl.uniform1i(uBumpTex, 1);
 
-      for (let i = 0; i < glMeshes.length; i++) {
-        const m = glMeshes[i];
-        if (!m.visible) continue;
-        gl.bindVertexArray(m.vao);
-        gl.uniform1f(uHi, selectedMeshSet.has(i) ? 1.0 : 0.0);
-        for (const sm of m.subs) {
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sm.eb);
-          gl.bindTexture(gl.TEXTURE_2D, (sm.texId && glTextures[sm.texId]) ? glTextures[sm.texId] : whiteTex);
-          gl.uniform4f(uCol, sm.color[0], sm.color[1], sm.color[2], sm.color[3]);
-          gl.uniform1i(uMode, renderMode === "clay" ? 1 : 0);
-          gl.drawElements(gl.TRIANGLES, sm.count, gl.UNSIGNED_INT, 0);
-          if (showWire) {
-            gl.uniform1i(uMode, 2);
-            gl.drawElements(gl.LINES, sm.count, gl.UNSIGNED_INT, 0);
+      const modeInt = renderMode === "clay" ? 1 : (renderMode === "pbr" ? 3 : 0);
+
+      const drawPass = (wantTrans) => {
+        if (wantTrans) {
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+          gl.depthMask(false);
+        } else {
+          gl.disable(gl.BLEND);
+          gl.depthMask(true);
+        }
+        for (let i = 0; i < glMeshes.length; i++) {
+          const m = glMeshes[i];
+          if (!m.visible) continue;
+          gl.bindVertexArray(m.vao);
+          gl.uniform1f(uHi, selectedMeshSet.has(i) ? 1.0 : 0.0);
+          for (const sm of m.subs) {
+            if (!!sm.transparent !== wantTrans) continue;
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sm.eb);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, (sm.texId && glTextures[sm.texId]) ? glTextures[sm.texId] : whiteTex);
+            const hasB = !!(sm.bumpId && glTextures[sm.bumpId]);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, hasB ? glTextures[sm.bumpId] : whiteTex);
+            gl.uniform1i(uHasBump, hasB ? 1 : 0);
+            gl.uniform1f(uBumpScale, sm.bumpScale);
+            gl.uniform1f(uAlphaCutoff, sm.alphaCutoff);
+            gl.uniform1i(uTransparent, wantTrans ? 1 : 0);
+            gl.uniform4f(uCol, sm.color[0], sm.color[1], sm.color[2], sm.color[3]);
+            gl.uniform1i(uMode, modeInt);
+            gl.drawElements(gl.TRIANGLES, sm.count, gl.UNSIGNED_INT, 0);
+            if (showWire) {
+              gl.uniform1i(uMode, 2);
+              gl.drawElements(gl.LINES, sm.count, gl.UNSIGNED_INT, 0);
+            }
           }
         }
-      }
+      };
+      drawPass(false);
+      drawPass(true);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
     }
     requestAnimationFrame(renderLoop);
   }
@@ -647,22 +818,245 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 
   // Toolbar buttons
   document.getElementById("btnResetCam").onclick = resetCamera;
-  document.getElementById("btnModeShade").onclick = () => {
-    renderMode = "shade";
-    document.getElementById("btnModeShade").classList.add("toggled");
-    document.getElementById("btnModeClay").classList.remove("toggled");
-  };
-  document.getElementById("btnModeClay").onclick = () => {
-    renderMode = "clay";
-    document.getElementById("btnModeClay").classList.add("toggled");
-    document.getElementById("btnModeShade").classList.remove("toggled");
-  };
+  function setRenderMode(mode) {
+    renderMode = mode;
+    document.getElementById("btnModeToon").classList.toggle("toggled", mode === "toon");
+    document.getElementById("btnModePbr").classList.toggle("toggled", mode === "pbr");
+    document.getElementById("btnModeClay").classList.toggle("toggled", mode === "clay");
+  }
+  document.getElementById("btnModeToon").onclick = () => setRenderMode("toon");
+  document.getElementById("btnModePbr").onclick = () => setRenderMode("pbr");
+  document.getElementById("btnModeClay").onclick = () => setRenderMode("clay");
   document.getElementById("btnWire").onclick = function() { showWire = !showWire; this.classList.toggle("toggled", showWire); };
   document.getElementById("btnGrid").onclick = function() { showGrid = !showGrid; this.classList.toggle("toggled", showGrid); };
   document.getElementById("btnSpin").onclick = function() { autoSpin = !autoSpin; this.classList.toggle("toggled", autoSpin); };
   document.getElementById("btnShowAll").onclick = () => {
     glMeshes.forEach(m => { m.visible = true; });
     renderMeshList();
+  };
+
+  // VRChat Radial Wheel + FX Evaluator
+  let wheelOpen = false;
+  let wheelMenuMap = new Map();
+  let wheelTexUrlMap = new Map();
+  let wheelStack = [];
+  let wheelParams = {};
+  let wheelLayerStates = [];
+  let activeRadialParam = "";
+
+  function toggleWheel(force) {
+    if (!scene || !scene.wheel) {
+      toast("该模型未包含 VRChat 表情轮盘 (VRCExpressionsMenu)", true);
+      return;
+    }
+    wheelOpen = typeof force === "boolean" ? force : !wheelOpen;
+    document.getElementById("wheelOverlay").classList.toggle("show", wheelOpen);
+    document.getElementById("btnWheel").classList.toggle("toggled", wheelOpen);
+    if (wheelOpen) renderWheel();
+  }
+  document.getElementById("btnWheel").onclick = () => toggleWheel();
+  document.getElementById("btnWheelClose").onclick = () => toggleWheel(false);
+  document.getElementById("btnWheelReset").onclick = () => {
+    if (!scene || !scene.wheel) return;
+    initWheelState(scene);
+    evalFxAndApply();
+    renderWheel();
+    renderMeshList();
+    toast("已重置轮盘参数为默认值");
+  };
+  document.getElementById("wheelRadialInput").addEventListener("input", e => {
+    if (!activeRadialParam) return;
+    const v = parseFloat(e.target.value) || 0;
+    wheelParams[activeRadialParam] = v;
+    document.getElementById("wheelRadialVal").textContent = Math.round(v * 100) + "%";
+    evalFxAndApply();
+    renderMeshList();
+  });
+  window.addEventListener("keydown", e => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+    if (e.key === "r" || e.key === "R") toggleWheel();
+  });
+
+  function initWheelState(sc) {
+    wheelMenuMap = new Map();
+    wheelTexUrlMap = new Map();
+    wheelStack = [];
+    wheelParams = {};
+    wheelLayerStates = [];
+    activeRadialParam = "";
+    document.getElementById("wheelRadialBar").classList.remove("show");
+    for (const t of (sc.textures || [])) {
+      if (t.data_url) wheelTexUrlMap.set(t.id, t.data_url);
+    }
+    if (!sc.wheel) {
+      toggleWheel(false);
+      return;
+    }
+    for (const m of (sc.wheel.menus || [])) wheelMenuMap.set(m.id, m);
+    for (const p of (sc.wheel.params || [])) wheelParams[p.name] = p.default_value;
+    if (sc.wheel.root_menu_id && wheelMenuMap.has(sc.wheel.root_menu_id)) {
+      wheelStack = [sc.wheel.root_menu_id];
+    }
+    wheelLayerStates = (sc.wheel.fx_layers || []).map(l => l.default_state || 0);
+  }
+
+  function checkFxCond(c) {
+    const v = wheelParams[c.param] != null ? wheelParams[c.param] : 0;
+    // Unity AnimatorConditionMode: 1=If, 2=IfNot, 3=Greater, 4=Less, 6=Equals, 7=NotEqual
+    if (c.mode === 1) return v >= 0.5;
+    if (c.mode === 2) return v < 0.5;
+    if (c.mode === 3) return v > c.threshold;
+    if (c.mode === 4) return v < c.threshold;
+    if (c.mode === 6) return Math.abs(v - c.threshold) < 0.01;
+    if (c.mode === 7) return Math.abs(v - c.threshold) >= 0.01;
+    return false;
+  }
+
+  function evalFxAndApply() {
+    if (!scene || !scene.wheel) return;
+    const layers = scene.wheel.fx_layers || [];
+    // Reset to initial active state before re-applying active FX layer writes
+    for (let i = 0; i < glMeshes.length; i++) {
+      glMeshes[i].visible = scene.meshes[i] ? !!scene.meshes[i].active : true;
+    }
+    for (let li = 0; li < layers.length; li++) {
+      const layer = layers[li];
+      let cur = wheelLayerStates[li] != null ? wheelLayerStates[li] : (layer.default_state || 0);
+      for (let step = 0; step < 6; step++) {
+        let next = -1;
+        for (const tr of (layer.any_transitions || [])) {
+          if (tr.dest !== cur && tr.conds.every(checkFxCond)) { next = tr.dest; break; }
+        }
+        if (next < 0 && layer.states[cur]) {
+          for (const tr of (layer.states[cur].transitions || [])) {
+            if (tr.conds.every(checkFxCond)) { next = tr.dest; break; }
+          }
+        }
+        if (next < 0 || next === cur) break;
+        cur = next;
+      }
+      wheelLayerStates[li] = cur;
+      const st = layer.states[cur];
+      if (st && st.active_writes) {
+        for (const [mi, vis] of st.active_writes) {
+          if (glMeshes[mi]) glMeshes[mi].visible = vis;
+        }
+      }
+    }
+  }
+
+  function renderWheel() {
+    const svg = document.getElementById("wheelSvg");
+    if (!scene || !scene.wheel || !wheelStack.length) {
+      svg.innerHTML = "";
+      return;
+    }
+    const curId = wheelStack[wheelStack.length - 1];
+    const menu = wheelMenuMap.get(curId);
+    if (!menu) return;
+
+    const crumbs = wheelStack.map(id => (wheelMenuMap.get(id) || {}).name || "Menu");
+    document.getElementById("wheelCrumb").textContent = crumbs.join(" / ");
+
+    const ctrls = (menu.controls || []).slice(0, 8);
+    const n = Math.max(ctrls.length, 1);
+    const R = 136, rIn = 46;
+    const step = (Math.PI * 2) / n;
+    let out = '<defs><radialGradient id="wg" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#17253d"/><stop offset="100%" stop-color="#0b1220"/></radialGradient></defs>';
+    out += '<circle cx="0" cy="0" r="142" fill="url(#wg)" stroke="rgba(56,189,248,0.28)" stroke-width="1.5"/>';
+
+    for (let i = 0; i < ctrls.length; i++) {
+      const c = ctrls[i];
+      const a0 = -Math.PI / 2 + i * step - step / 2;
+      const a1 = a0 + step;
+      const am = (a0 + a1) / 2;
+      const large = step > Math.PI ? 1 : 0;
+      const x0 = Math.cos(a0) * R, y0 = Math.sin(a0) * R;
+      const x1 = Math.cos(a1) * R, y1 = Math.sin(a1) * R;
+      const xi0 = Math.cos(a0) * rIn, yi0 = Math.sin(a0) * rIn;
+      const xi1 = Math.cos(a1) * rIn, yi1 = Math.sin(a1) * rIn;
+
+      const isSub = c.control_type === 103 && c.submenu_id && wheelMenuMap.has(c.submenu_id);
+      const isRadial = c.control_type === 203;
+      const curVal = c.parameter ? (wheelParams[c.parameter] != null ? wheelParams[c.parameter] : 0) : 0;
+      const isOn = !isSub && !isRadial && c.parameter && Math.abs(curVal - c.value) < 0.05 && Math.abs(c.value) > 0.001;
+
+      const fill = isOn
+        ? "rgba(6,182,212,0.42)"
+        : (isSub ? "rgba(59,130,246,0.20)" : "rgba(30,41,59,0.58)");
+      const stroke = isOn ? "#22d3ee" : "rgba(148,163,184,0.25)";
+
+      const d = n === 1
+        ? `M 0 ${-R} A ${R} ${R} 0 1 1 0 ${R} A ${R} ${R} 0 1 1 0 ${-R} M 0 ${-rIn} A ${rIn} ${rIn} 0 1 0 0 ${rIn} A ${rIn} ${rIn} 0 1 0 0 ${-rIn} Z`
+        : `M ${xi0.toFixed(1)} ${yi0.toFixed(1)} L ${x0.toFixed(1)} ${y0.toFixed(1)} A ${R} ${R} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} L ${xi1.toFixed(1)} ${yi1.toFixed(1)} A ${rIn} ${rIn} 0 ${large} 0 ${xi0.toFixed(1)} ${yi0.toFixed(1)} Z`;
+
+      const midR = (R + rIn) * 0.52;
+      const cx = Math.cos(am) * midR;
+      const cy = Math.sin(am) * midR;
+      const iconUrl = c.icon_id ? wheelTexUrlMap.get(c.icon_id) : "";
+      const label = (c.name || "Item").replace(/<[^>]*>/g, "").slice(0, 10) + (isSub ? " ›" : "");
+
+      out += `<g class="wheel-slice" onclick="window.__wheelClick(${i})">`;
+      out += `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${isOn ? 1.8 : 1}"/>`;
+      if (iconUrl) {
+        out += `<image href="${iconUrl}" x="${(cx - 14).toFixed(1)}" y="${(cy - 20).toFixed(1)}" width="28" height="28" preserveAspectRatio="xMidYMid meet"/>`;
+        out += `<text x="${cx.toFixed(1)}" y="${(cy + 19).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="9.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}">${esc(label)}</text>`;
+      } else {
+        out += `<text x="${cx.toFixed(1)}" y="${(cy + 3).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="10.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}">${esc(label)}</text>`;
+      }
+      out += `</g>`;
+    }
+
+    // Center hub (Back if nested, Close if root)
+    const canBack = wheelStack.length > 1;
+    out += `<g class="wheel-slice" onclick="window.__wheelBack()">`;
+    out += `<circle cx="0" cy="0" r="${rIn - 3}" fill="${canBack ? '#1e293b' : '#0f172a'}" stroke="rgba(56,189,248,0.55)" stroke-width="1.6"/>`;
+    out += `<text x="0" y="4" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle">${canBack ? '← 返回' : '关闭'}</text>`;
+    out += `</g>`;
+    svg.innerHTML = out;
+  }
+
+  window.__wheelBack = () => {
+    if (wheelStack.length > 1) {
+      wheelStack.pop();
+      document.getElementById("wheelRadialBar").classList.remove("show");
+      renderWheel();
+    } else {
+      toggleWheel(false);
+    }
+  };
+
+  window.__wheelClick = idx => {
+    if (!scene || !scene.wheel || !wheelStack.length) return;
+    const menu = wheelMenuMap.get(wheelStack[wheelStack.length - 1]);
+    if (!menu || !menu.controls[idx]) return;
+    const c = menu.controls[idx];
+    if (c.control_type === 103 && c.submenu_id && wheelMenuMap.has(c.submenu_id)) {
+      wheelStack.push(c.submenu_id);
+      document.getElementById("wheelRadialBar").classList.remove("show");
+      renderWheel();
+      return;
+    }
+    if (c.control_type === 203) {
+      const rp = (c.sub_parameters && c.sub_parameters[0]) || c.parameter;
+      if (rp) {
+        activeRadialParam = rp;
+        const cur = wheelParams[rp] != null ? wheelParams[rp] : 0;
+        document.getElementById("wheelRadialName").textContent = (c.name || rp).replace(/<[^>]*>/g, "");
+        document.getElementById("wheelRadialInput").value = cur;
+        document.getElementById("wheelRadialVal").textContent = Math.round(cur * 100) + "%";
+        document.getElementById("wheelRadialBar").classList.add("show");
+      }
+      return;
+    }
+    if (c.parameter) {
+      const cur = wheelParams[c.parameter] != null ? wheelParams[c.parameter] : 0;
+      const isOn = Math.abs(cur - c.value) < 0.05 && Math.abs(c.value) > 0.001;
+      wheelParams[c.parameter] = isOn ? 0 : c.value;
+      evalFxAndApply();
+      renderWheel();
+      renderMeshList();
+    }
   };
 
   // Load VRCA
@@ -679,8 +1073,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       selectedNodeId = "";
       selectedMeshSet = new Set();
       buildHierarchyData(scene);
+      initWheelState(scene);
       document.getElementById("vpEmpty").style.display = "none";
       uploadSceneToGpu(scene);
+      evalFxAndApply();
       renderMeshList();
       renderInspector();
       toast("载入完成：" + scene.avatar_name + " (" + scene.elapsed_ms + " ms)");
@@ -823,7 +1219,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       const tris = hasOwnMesh ? (n.mesh_indices.reduce((a, mi) => a + (scene.meshes[mi] ? scene.meshes[mi].triangle_count : 0), 0)) : 0;
       const trisHtml = tris > 0 ? '<span class="mesh-tris">' + tris.toLocaleString() + '</span>' : '';
       const eyeHtml = hasAnyMesh
-        ? '<button class="eye-btn" onclick="event.stopPropagation();window.__togNode(\'' + esc(id) + '\')">' + (anyVis ? '显' : '隐') + '</button>'
+        ? '<button class="eye-btn' + (anyVis ? '' : ' is-off') + '" onclick="event.stopPropagation();window.__togNode(\'' + esc(id) + '\')">' + (anyVis ? '👁 显示' : '✕ 隐藏') + '</button>'
         : '';
 
       rows.push(
@@ -946,12 +1342,17 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     "无匹配节点。": { en: "No matching nodes.", ja: "一致するノードがありません。", ko: "일치하는 노드가 없습니다." },
     "尚未载入模型。": { en: "No avatar loaded.", ja: "モデル未読込。", ko: "로드된 아바타 없음." },
     "重置视角": { en: "Reset Cam", ja: "視点リセット", ko: "시점 초기화" },
-    "贴图着色": { en: "Textured", ja: "テクスチャ", ko: "텍스처" },
+    "二次元 Toon": { en: "Anime Toon", ja: "トゥーン", ko: "애니 툰" },
+    "标准光照": { en: "Standard", ja: "標準ライト", ko: "표준 조명" },
     "白模": { en: "Clay", ja: "クレイ", ko: "클레이" },
     "线框": { en: "Wireframe", ja: "ワイヤー", ko: "와이어프레임" },
     "网格地面": { en: "Grid", ja: "グリッド", ko: "그리드" },
     "自动旋转": { en: "Auto Spin", ja: "自動回転", ko: "자동 회전" },
     "全部显示": { en: "Show All", ja: "全表示", ko: "모두 표시" },
+    "轮盘操控 (R)": { en: "Wheel (R)", ja: "ホイール (R)", ko: "휠 조작 (R)" },
+    "重置": { en: "Reset", ja: "リセット", ko: "초기화" },
+    "👁 显示": { en: "👁 On", ja: "👁 表示", ko: "👁 표시" },
+    "✕ 隐藏": { en: "✕ Off", ja: "✕ 非表示", ko: "✕ 숨김" },
     "拖入 .vrca 文件立即 3D 预览": {
       en: "Drop a .vrca File for Instant 3D Preview",
       ja: ".vrca をドロップして即座に 3D プレビュー",

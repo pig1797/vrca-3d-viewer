@@ -5,6 +5,7 @@ use crate::tex_decode::{
 };
 use crate::typetree::TtValue;
 use crate::unityfs::UnityFsBundle;
+use crate::vrca_model::AvatarBundleModel;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde::Serialize;
@@ -17,6 +18,7 @@ const MAX_PREVIEW_TEXTURES: usize = 160;
 const MAX_TEX_DIM: usize = 8192;
 const MAX_TEX_BYTES: usize = 64 * 1024 * 1024;
 const RENDER_TEX_MAX_DIM: usize = 1024;
+const BUMP_TEX_MAX_DIM: usize = 512;
 const GALLERY_TEX_MAX_DIM: usize = 192;
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +38,67 @@ pub struct AvatarScenePayload {
     pub materials: Vec<MaterialInfo>,
     pub textures: Vec<TextureInfo>,
     pub blendshapes: Vec<MeshBlendShapes>,
+    pub wheel: Option<WheelPayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WheelPayload {
+    pub root_menu_id: String,
+    pub menus: Vec<WheelMenuPayload>,
+    pub params: Vec<WheelParamPayload>,
+    pub fx_layers: Vec<FxLayerPayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WheelMenuPayload {
+    pub id: String,
+    pub name: String,
+    pub controls: Vec<WheelControlPayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WheelControlPayload {
+    pub name: String,
+    pub control_type: i32,
+    pub parameter: String,
+    pub value: f32,
+    pub sub_parameters: Vec<String>,
+    pub submenu_id: String,
+    pub icon_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WheelParamPayload {
+    pub name: String,
+    pub value_type: i32,
+    pub default_value: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FxLayerPayload {
+    pub name: String,
+    pub default_state: usize,
+    pub states: Vec<FxStatePayload>,
+    pub any_transitions: Vec<FxTransPayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FxStatePayload {
+    pub active_writes: Vec<(usize, bool)>,
+    pub transitions: Vec<FxTransPayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FxTransPayload {
+    pub dest: usize,
+    pub conds: Vec<FxCondPayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FxCondPayload {
+    pub param: String,
+    pub mode: i32,
+    pub threshold: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +150,10 @@ pub struct SubMeshPayload {
     pub material_id: String,
     pub color: [f32; 4],
     pub texture_id: String,
+    pub bump_texture_id: String,
+    pub bump_scale: f32,
+    pub alpha_cutoff: f32,
+    pub transparent: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,6 +208,16 @@ struct PendingMesh {
 }
 
 #[derive(Clone)]
+struct ParsedMat {
+    name: String,
+    color: [f32; 4],
+    main_tex_id: i64,
+    bump_tex_id: i64,
+    bump_scale: f32,
+    alpha_cutoff: f32,
+    transparent: bool,
+}
+
 struct PendingTex {
     path_id: i64,
     name: String,
@@ -151,6 +228,8 @@ struct PendingTex {
     inline_data: Vec<u8>,
     stream_req_idx: Option<usize>,
     used_by_material: bool,
+    used_as_bump: bool,
+    used_as_icon: bool,
 }
 
 struct RendererEntry {
@@ -198,7 +277,7 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
     let mut transforms: HashMap<i64, TransformData> = HashMap::new();
     let mut mesh_filters: HashMap<i64, i64> = HashMap::new();
     let mut renderers: Vec<RendererEntry> = Vec::new();
-    let mut mat_map: HashMap<i64, (String, [f32; 4], i64)> = HashMap::new();
+    let mut mat_map: HashMap<i64, ParsedMat> = HashMap::new();
     let mut pending_meshes: HashMap<i64, PendingMesh> = HashMap::new();
     let mut pending_textures: Vec<PendingTex> = Vec::new();
     let mut stream_reqs: Vec<(String, u64, usize)> = Vec::new();
@@ -290,8 +369,8 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
             21 => {
                 if let Ok(t) = asset.read_object(obj) {
                     let name = t.get("m_Name").and_then(|v| v.as_str()).unwrap_or_default();
-                    let (color, tex_id) = parse_material_props(&t);
-                    mat_map.insert(pid, (name, color, tex_id));
+                    let pm = parse_material_props(&name, &t);
+                    mat_map.insert(pid, pm);
                 }
             }
             28 => {
@@ -328,6 +407,8 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                             inline_data,
                             stream_req_idx,
                             used_by_material: false,
+                            used_as_bump: false,
+                            used_as_icon: false,
                         });
                     }
                 }
@@ -363,11 +444,39 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         }
     }
 
-    // Mark textures referenced by materials
-    let used_tex_ids: HashSet<i64> = mat_map.values().map(|m| m.2).filter(|&id| id != 0).collect();
+    // Extract VRChat Expression Menu, Parameters & FX Animator via vrca_model
+    let vrc_model = AvatarBundleModel::extract(&asset).ok();
+    let mut icon_tex_ids: HashSet<i64> = HashSet::new();
+    if let Some(ref vm) = vrc_model {
+        for menu in vm.menus.values() {
+            for c in &menu.controls {
+                if c.icon_id != 0 {
+                    icon_tex_ids.insert(c.icon_id);
+                }
+            }
+        }
+    }
+
+    // Mark textures referenced by materials (albedo + normal) and radial menu icons
+    let used_albedo_ids: HashSet<i64> = mat_map
+        .values()
+        .map(|m| m.main_tex_id)
+        .filter(|&id| id != 0)
+        .collect();
+    let used_bump_ids: HashSet<i64> = mat_map
+        .values()
+        .map(|m| m.bump_tex_id)
+        .filter(|&id| id != 0)
+        .collect();
     for pt in &mut pending_textures {
-        if used_tex_ids.contains(&pt.path_id) {
+        if used_albedo_ids.contains(&pt.path_id) {
             pt.used_by_material = true;
+        }
+        if used_bump_ids.contains(&pt.path_id) {
+            pt.used_as_bump = true;
+        }
+        if icon_tex_ids.contains(&pt.path_id) {
+            pt.used_as_icon = true;
         }
     }
 
@@ -395,10 +504,11 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         );
     }
 
-    // Decode textures (material textures first, then up to MAX_PREVIEW_TEXTURES)
+    // Decode textures (material albedo & normal maps & menu icons first, then up to MAX_PREVIEW_TEXTURES)
     pending_textures.sort_by(|a, b| {
-        b.used_by_material
-            .cmp(&a.used_by_material)
+        let pa = (a.used_by_material as u8) * 4 + (a.used_as_bump as u8) * 2 + (a.used_as_icon as u8);
+        let pb = (b.used_by_material as u8) * 4 + (b.used_as_bump as u8) * 2 + (b.used_as_icon as u8);
+        pb.cmp(&pa)
             .then_with(|| (b.width * b.height).cmp(&(a.width * a.height)))
     });
 
@@ -414,7 +524,7 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
 
         let mut data_url = String::new();
         let mut render_url = String::new();
-        if pt.used_by_material || decoded_count < MAX_PREVIEW_TEXTURES {
+        if pt.used_by_material || pt.used_as_bump || pt.used_as_icon || decoded_count < MAX_PREVIEW_TEXTURES {
             let raw: &[u8] = if !pt.inline_data.is_empty() {
                 &pt.inline_data
             } else if let Some(ri) = pt.stream_req_idx {
@@ -431,9 +541,13 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                     if let Some(png_bytes) = encode_rgba_png(&gthumb, gw, gh) {
                         data_url = format!("data:image/png;base64,{}", B64.encode(&png_bytes));
                     }
-                    if pt.used_by_material {
-                        let (rw, rh, rtex) =
-                            downsample_rgba(&rgba, pt.width, pt.height, RENDER_TEX_MAX_DIM);
+                    if pt.used_by_material || pt.used_as_bump {
+                        let max_d = if pt.used_by_material {
+                            RENDER_TEX_MAX_DIM
+                        } else {
+                            BUMP_TEX_MAX_DIM
+                        };
+                        let (rw, rh, rtex) = downsample_rgba(&rgba, pt.width, pt.height, max_d);
                         if let Some(png_bytes) = encode_rgba_png(&rtex, rw, rh) {
                             render_url = format!("data:image/png;base64,{}", B64.encode(&png_bytes));
                         }
@@ -457,16 +571,16 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
     // Build Material list
     let mut materials: Vec<MaterialInfo> = mat_map
         .iter()
-        .map(|(&pid, (name, color, tex_id))| MaterialInfo {
+        .map(|(&pid, m)| MaterialInfo {
             id: pid.to_string(),
-            name: name.clone(),
-            color: *color,
-            main_tex_id: if *tex_id != 0 {
-                tex_id.to_string()
+            name: m.name.clone(),
+            color: m.color,
+            main_tex_id: if m.main_tex_id != 0 {
+                m.main_tex_id.to_string()
             } else {
                 String::new()
             },
-            main_tex_name: tex_names.get(tex_id).cloned().unwrap_or_default(),
+            main_tex_name: tex_names.get(&m.main_tex_id).cloned().unwrap_or_default(),
         })
         .collect();
     materials.sort_by(|a, b| a.name.cmp(&b.name));
@@ -606,10 +720,19 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
             mesh_tris += tri_n;
 
             let mat_id = r.material_ids.get(sm_i).copied().unwrap_or(0);
-            let (color, tex_id) = mat_map
+            let (color, tex_id, bump_id, bump_scale, alpha_cutoff, transparent) = mat_map
                 .get(&mat_id)
-                .map(|m| (m.1, m.2))
-                .unwrap_or(([0.86, 0.88, 0.92, 1.0], 0));
+                .map(|m| {
+                    (
+                        m.color,
+                        m.main_tex_id,
+                        m.bump_tex_id,
+                        m.bump_scale,
+                        m.alpha_cutoff,
+                        m.transparent,
+                    )
+                })
+                .unwrap_or(([0.86, 0.88, 0.92, 1.0], 0, 0, 1.0, 0.08, false));
 
             submeshes_out.push(SubMeshPayload {
                 indices_b64: B64.encode(u32_slice_as_bytes(&idx_vec)),
@@ -625,6 +748,14 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                 } else {
                     String::new()
                 },
+                bump_texture_id: if bump_id != 0 {
+                    bump_id.to_string()
+                } else {
+                    String::new()
+                },
+                bump_scale,
+                alpha_cutoff,
+                transparent,
             });
         }
 
@@ -733,6 +864,11 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         bones,
     );
 
+    // Build interactive VRChat Radial Wheel + FX Toggle payload
+    let wheel = vrc_model.as_ref().and_then(|vm| {
+        build_wheel_payload(vm, &transforms, &go_to_mesh_indices)
+    });
+
     Ok(AvatarScenePayload {
         file_name,
         file_size,
@@ -762,6 +898,7 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         materials,
         textures: tex_infos,
         blendshapes: all_blendshapes,
+        wheel,
     })
 }
 
@@ -1230,12 +1367,76 @@ fn tex_prop_priority(key: &str) -> u8 {
     5
 }
 
-fn parse_material_props(t: &TtValue) -> ([f32; 4], i64) {
+fn parse_material_props(mat_name: &str, t: &TtValue) -> ParsedMat {
     let mut color = [1.0f32, 1.0, 1.0, 1.0];
     let mut best_tex_id = 0i64;
     let mut best_prio = 0u8;
+    let mut bump_tex_id = 0i64;
+    let mut bump_prio = 0u8;
+    let mut bump_scale = 1.0f32;
+    let mut alpha_cutoff = 0.08f32;
+    let mut transparent = false;
+
+    let render_queue = t
+        .get("m_CustomRenderQueue")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
+    if render_queue >= 2900 {
+        transparent = true;
+    }
+
+    let low_name = mat_name.to_ascii_lowercase();
+    if low_name.contains("trans")
+        || low_name.contains("glass")
+        || low_name.contains("lens")
+        || low_name.contains("fade")
+        || low_name.contains("blush")
+        || low_name.contains("aura")
+        || low_name.contains("halo")
+        || low_name.contains("shadow")
+    {
+        transparent = true;
+    }
 
     if let Some(sp) = t.get("m_SavedProperties") {
+        if let Some(floats) = sp.get("m_Floats").and_then(unwrap_array) {
+            for item in floats {
+                let Some((k_val, f_val)) = unwrap_pair(item) else {
+                    continue;
+                };
+                let k = k_val.as_str().unwrap_or_default();
+                let fv = f_val.as_f64().unwrap_or(0.0) as f32;
+                match k.as_str() {
+                    "_BumpScale" | "_NormalScale" => {
+                        bump_scale = fv.clamp(0.0, 3.0);
+                    }
+                    "_Cutoff" | "_AlphaCutoff" | "_AlphaClipThreshold" => {
+                        alpha_cutoff = fv.clamp(0.01, 0.95);
+                    }
+                    "_Mode" | "_RenderingMode" => {
+                        if fv >= 1.9 {
+                            transparent = true;
+                        }
+                    }
+                    "_Surface" | "_Transparent" | "_TransparentMode" | "_AlphaBlend" => {
+                        if fv >= 0.5 {
+                            transparent = true;
+                        }
+                    }
+                    "_ZWrite" => {
+                        if fv < 0.5 {
+                            transparent = true;
+                        }
+                    }
+                    "_DstBlend" => {
+                        if fv >= 5.0 {
+                            transparent = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Some(colors) = sp.get("m_Colors").and_then(unwrap_array) {
             for item in colors {
                 let Some((k_val, c)) = unwrap_pair(item) else {
@@ -1247,11 +1448,18 @@ fn parse_material_props(t: &TtValue) -> ([f32; 4], i64) {
                     let g = c.get("g").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                     let b = c.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                     let a = c.get("a").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    if a < 0.98 && a > 0.01 {
+                        transparent = true;
+                    }
                     color = [
                         r.clamp(0.0, 2.0),
                         g.clamp(0.0, 2.0),
                         b.clamp(0.0, 2.0),
-                        if a <= 0.01 { 1.0 } else { a.clamp(0.0, 1.0) },
+                        if !transparent && a <= 0.01 {
+                            1.0
+                        } else {
+                            a.clamp(0.0, 1.0)
+                        },
                     ];
                     if k == "_Color" || k == "_BaseColor" {
                         break;
@@ -1273,14 +1481,226 @@ fn parse_material_props(t: &TtValue) -> ([f32; 4], i64) {
                 if prio > best_prio {
                     best_prio = prio;
                     best_tex_id = tid;
-                    if prio == 100 {
-                        break;
-                    }
+                }
+                let low_k = k.to_ascii_lowercase();
+                let bp = if k == "_BumpMap" || k == "_NormalMap" {
+                    100
+                } else if low_k.contains("bumpmap") || low_k.contains("normalmap") {
+                    70
+                } else if (low_k.contains("bump") || low_k.contains("normal")) && !low_k.contains("mask") {
+                    40
+                } else {
+                    0
+                };
+                if bp > bump_prio {
+                    bump_prio = bp;
+                    bump_tex_id = tid;
                 }
             }
         }
     }
-    (color, best_tex_id)
+    ParsedMat {
+        name: mat_name.to_string(),
+        color,
+        main_tex_id: best_tex_id,
+        bump_tex_id,
+        bump_scale,
+        alpha_cutoff,
+        transparent,
+    }
+}
+
+fn collect_subtree_meshes_by_tf(
+    tf_id: i64,
+    transforms: &HashMap<i64, TransformData>,
+    go_to_mesh_indices: &HashMap<i64, Vec<usize>>,
+    out: &mut Vec<usize>,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    let Some(td) = transforms.get(&tf_id) else {
+        return;
+    };
+    if let Some(ms) = go_to_mesh_indices.get(&td.go_id) {
+        for &mi in ms {
+            if !out.contains(&mi) {
+                out.push(mi);
+            }
+        }
+    }
+    for &cid in &td.children_tf_ids {
+        collect_subtree_meshes_by_tf(cid, transforms, go_to_mesh_indices, out, depth + 1);
+    }
+}
+
+fn build_wheel_payload(
+    vm: &AvatarBundleModel,
+    transforms: &HashMap<i64, TransformData>,
+    go_to_mesh_indices: &HashMap<i64, Vec<usize>>,
+) -> Option<WheelPayload> {
+    if vm.menus.is_empty() {
+        return None;
+    }
+    let root_menu_id = vm
+        .root_menu_ids
+        .first()
+        .copied()
+        .or_else(|| vm.menus.keys().next().copied())
+        .unwrap_or(0);
+    if root_menu_id == 0 {
+        return None;
+    }
+
+    let mut menus: Vec<WheelMenuPayload> = vm
+        .menus
+        .values()
+        .map(|m| WheelMenuPayload {
+            id: m.path_id.to_string(),
+            name: m.name.clone(),
+            controls: m
+                .controls
+                .iter()
+                .map(|c| WheelControlPayload {
+                    name: c.name.clone(),
+                    control_type: c.control_type,
+                    parameter: c.parameter.clone(),
+                    value: c.value,
+                    sub_parameters: c.sub_parameters.clone(),
+                    submenu_id: if c.submenu_id != 0 {
+                        c.submenu_id.to_string()
+                    } else {
+                        String::new()
+                    },
+                    icon_id: if c.icon_id != 0 {
+                        c.icon_id.to_string()
+                    } else {
+                        String::new()
+                    },
+                })
+                .collect(),
+        })
+        .collect();
+    menus.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let params: Vec<WheelParamPayload> = vm
+        .expr_params
+        .iter()
+        .map(|p| WheelParamPayload {
+            name: p.name.clone(),
+            value_type: p.value_type,
+            default_value: p.default_value,
+        })
+        .collect();
+
+    // Map hierarchy path_hash -> subtree mesh indices
+    let mut hash_to_meshes: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (&h, nodes) in &vm.hierarchy {
+        let mut ms = Vec::new();
+        for hn in nodes {
+            collect_subtree_meshes_by_tf(
+                hn.transform_id,
+                transforms,
+                go_to_mesh_indices,
+                &mut ms,
+                0,
+            );
+        }
+        if !ms.is_empty() {
+            hash_to_meshes.insert(h, ms);
+        }
+    }
+
+    // Compile FX layers that drive GameObject m_IsActive or Renderer m_Enabled
+    let mut fx_layers: Vec<FxLayerPayload> = Vec::new();
+    for ctrl in &vm.controllers {
+        if !ctrl.is_active_playable {
+            continue;
+        }
+        for mach in &ctrl.machines {
+            let mut has_any_write = false;
+            let mut states_out = Vec::with_capacity(mach.states.len());
+            for st in &mach.states {
+                let mut writes_map: HashMap<usize, bool> = HashMap::new();
+                for aw in &st.anim_writes {
+                    if aw.attribute_name == "m_IsActive" || aw.attribute_name == "m_Enabled" {
+                        if let Some(ms) = hash_to_meshes.get(&aw.path_hash) {
+                            let val = aw.last_value >= 0.5;
+                            for &mi in ms {
+                                writes_map.insert(mi, val);
+                            }
+                            has_any_write = true;
+                        }
+                    }
+                }
+                let mut active_writes: Vec<(usize, bool)> = writes_map.into_iter().collect();
+                active_writes.sort_by_key(|(mi, _)| *mi);
+                let transitions: Vec<FxTransPayload> = st
+                    .transitions
+                    .iter()
+                    .filter_map(|tr| {
+                        let dest = tr.dest_state?;
+                        let conds: Vec<FxCondPayload> = tr
+                            .conditions
+                            .iter()
+                            .filter(|c| !c.param_name.is_empty())
+                            .map(|c| FxCondPayload {
+                                param: c.param_name.clone(),
+                                mode: c.mode,
+                                threshold: c.threshold,
+                            })
+                            .collect();
+                        if conds.is_empty() {
+                            return None;
+                        }
+                        Some(FxTransPayload { dest, conds })
+                    })
+                    .collect();
+                states_out.push(FxStatePayload {
+                    active_writes,
+                    transitions,
+                });
+            }
+            if !has_any_write {
+                continue;
+            }
+            let any_transitions: Vec<FxTransPayload> = mach
+                .any_transitions
+                .iter()
+                .filter_map(|tr| {
+                    let dest = tr.dest_state?;
+                    let conds: Vec<FxCondPayload> = tr
+                        .conditions
+                        .iter()
+                        .filter(|c| !c.param_name.is_empty())
+                        .map(|c| FxCondPayload {
+                            param: c.param_name.clone(),
+                            mode: c.mode,
+                            threshold: c.threshold,
+                        })
+                        .collect();
+                    if conds.is_empty() {
+                        return None;
+                    }
+                    Some(FxTransPayload { dest, conds })
+                })
+                .collect();
+            fx_layers.push(FxLayerPayload {
+                name: mach.layer_name.clone(),
+                default_state: mach.default_state,
+                states: states_out,
+                any_transitions,
+            });
+        }
+    }
+
+    Some(WheelPayload {
+        root_menu_id: root_menu_id.to_string(),
+        menus,
+        params,
+        fx_layers,
+    })
 }
 
 fn unwrap_array(v: &TtValue) -> Option<&[TtValue]> {

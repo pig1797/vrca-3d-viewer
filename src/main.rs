@@ -4,6 +4,7 @@ mod tex_decode;
 mod typetree;
 mod ui_html;
 mod unityfs;
+mod vrca_model;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -84,6 +85,28 @@ fn run_cli(args: &[String]) -> i32 {
                         .flat_map(|m| m.submeshes.iter())
                         .filter(|sm| !sm.texture_id.is_empty())
                         .count();
+                    let bump_mapped_submeshes: usize = scene
+                        .meshes
+                        .iter()
+                        .flat_map(|m| m.submeshes.iter())
+                        .filter(|sm| !sm.bump_texture_id.is_empty())
+                        .count();
+                    let transparent_submeshes: usize = scene
+                        .meshes
+                        .iter()
+                        .flat_map(|m| m.submeshes.iter())
+                        .filter(|sm| sm.transparent)
+                        .count();
+                    let wheel_menus_count = scene
+                        .wheel
+                        .as_ref()
+                        .map(|w| w.menus.len())
+                        .unwrap_or(0);
+                    let fx_toggle_layers_count = scene
+                        .wheel
+                        .as_ref()
+                        .map(|w| w.fx_layers.len())
+                        .unwrap_or(0);
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json!({
@@ -98,9 +121,13 @@ fn run_cli(args: &[String]) -> i32 {
                             "materials_count": scene.materials.len(),
                             "textured_materials": textured_materials,
                             "textured_submeshes": textured_submeshes,
+                            "bump_mapped_submeshes": bump_mapped_submeshes,
+                            "transparent_submeshes": transparent_submeshes,
                             "textures_count": scene.textures.len(),
                             "render_textures_decoded": render_textures_decoded,
                             "blendshape_meshes": scene.blendshapes.len(),
+                            "wheel_menus_count": wheel_menus_count,
+                            "fx_toggle_layers_count": fx_toggle_layers_count,
                         }))
                         .unwrap_or_default()
                     );
