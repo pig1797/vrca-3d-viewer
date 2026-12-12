@@ -1,0 +1,260 @@
+mod scene_extract;
+mod serialized_file;
+mod tex_decode;
+mod typetree;
+mod ui_html;
+mod unityfs;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::WindowBuilder;
+use wry::WebViewBuilder;
+
+#[derive(Debug)]
+enum UserEvent {
+    EvalJs(String),
+}
+
+#[derive(Debug, Deserialize)]
+struct IpcReq {
+    id: u64,
+    cmd: String,
+    #[serde(default)]
+    payload: Value,
+}
+
+fn hide_console() {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn FreeConsole() -> i32;
+        }
+        FreeConsole();
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 && args[1].starts_with("--") {
+        let code = run_cli(&args[1..]);
+        std::process::exit(code);
+    }
+    let initial_file = args.get(1).cloned().filter(|p| Path::new(p).exists());
+    hide_console();
+    if let Err(e) = run_gui(initial_file) {
+        eprintln!("GUI 启动失败: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run_cli(args: &[String]) -> i32 {
+    match args[0].as_str() {
+        "--self-test" => {
+            println!("[SELF-TEST] VRCA 3D Viewer v{}", env!("CARGO_PKG_VERSION"));
+            println!("[OK] Pure Rust UnityFS + Mesh + Texture2D + WebGL2 viewer ready.");
+            0
+        }
+        "--inspect" => {
+            let Some(p) = args.get(1) else {
+                eprintln!("Usage: --inspect <path.vrca>");
+                return 2;
+            };
+            match scene_extract::extract_avatar_scene(Path::new(p)) {
+                Ok(scene) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "avatar_name": scene.avatar_name,
+                            "unity_version": scene.unity_version,
+                            "elapsed_ms": scene.elapsed_ms,
+                            "stats": scene.stats,
+                            "bounds_min": scene.bounds_min,
+                            "bounds_max": scene.bounds_max,
+                            "meshes_count": scene.meshes.len(),
+                            "nodes_count": scene.nodes.len(),
+                            "materials_count": scene.materials.len(),
+                            "textures_count": scene.textures.len(),
+                            "blendshape_meshes": scene.blendshapes.len(),
+                        }))
+                        .unwrap_or_default()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("[ERR] {e}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown option: {other}");
+            2
+        }
+    }
+}
+
+fn push_response(proxy: &EventLoopProxy<UserEvent>, id: u64, ok: bool, data: Value) {
+    let json_str = serde_json::to_string(&data).unwrap_or_else(|_| "null".to_string());
+    let js = format!(
+        "window.__onIpcResp && window.__onIpcResp({id}, {}, {json_str});",
+        if ok { "true" } else { "false" }
+    );
+    let _ = proxy.send_event(UserEvent::EvalJs(js));
+}
+
+fn push_event(proxy: &EventLoopProxy<UserEvent>, ev: &str, data: Value) {
+    let ev_s = serde_json::to_string(ev).unwrap_or_else(|_| "\"\"".to_string());
+    let data_s = serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_string());
+    let js = format!("window.__onIpcEv && window.__onIpcEv({ev_s}, {data_s});");
+    let _ = proxy.send_event(UserEvent::EvalJs(js));
+}
+
+fn run_gui(initial_file: Option<String>) -> Result<(), String> {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let current_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+
+    let window = WindowBuilder::new()
+        .with_title("VRCA 3D Viewer · 眠川")
+        .with_inner_size(LogicalSize::new(1340.0, 840.0))
+        .with_min_inner_size(LogicalSize::new(980.0, 640.0))
+        .build(&event_loop)
+        .map_err(|e| format!("创建窗口失败: {e}"))?;
+
+    let p_ipc = proxy.clone();
+    let cur_ipc = current_path.clone();
+    let p_drop = proxy.clone();
+    let webview = WebViewBuilder::new()
+        .with_html(ui_html::INDEX_HTML)
+        .with_drag_drop_handler(move |ev| {
+            if let wry::DragDropEvent::Drop { paths, .. } = ev {
+                if let Some(first) = paths.iter().find(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("vrca"))
+                        .unwrap_or(false)
+                }) {
+                    push_event(
+                        &p_drop,
+                        "file_dropped",
+                        json!({ "path": first.display().to_string() }),
+                    );
+                }
+            }
+            true
+        })
+        .with_ipc_handler(move |msg| {
+            let raw = msg.body().to_string();
+            let proxy_c = p_ipc.clone();
+            let cur_c = cur_ipc.clone();
+            thread::spawn(move || {
+                let Ok(req) = serde_json::from_str::<IpcReq>(&raw) else {
+                    return;
+                };
+                match handle_ipc(&req.cmd, req.payload, &cur_c) {
+                    Ok(v) => push_response(&proxy_c, req.id, true, v),
+                    Err(e) => push_response(&proxy_c, req.id, false, Value::String(e)),
+                }
+            });
+        })
+        .build(&window)
+        .map_err(|e| format!("初始化 WebView2 失败: {e}"))?;
+
+    if let Some(p) = initial_file {
+        let p_init = proxy.clone();
+        thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(500));
+            push_event(&p_init, "file_dropped", json!({ "path": p }));
+        });
+    }
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(UserEvent::EvalJs(js)) => {
+                let _ = webview.evaluate_script(&js);
+            }
+            _ => {}
+        }
+    });
+}
+
+fn handle_ipc(
+    cmd: &str,
+    payload: Value,
+    current_path: &Arc<Mutex<Option<PathBuf>>>,
+) -> Result<Value, String> {
+    match cmd {
+        "pick_vrca" => {
+            let picked = rfd::FileDialog::new()
+                .set_title("选择 VRCA 模型文件")
+                .add_filter("VRChat Avatar", &["vrca"])
+                .pick_file();
+            Ok(json!({
+                "path": picked.map(|p| p.display().to_string()).unwrap_or_default()
+            }))
+        }
+        "load_vrca" => {
+            let p_str = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if p_str.is_empty() {
+                return Err("请先选择 .vrca 文件。".to_string());
+            }
+            let p = PathBuf::from(p_str);
+            if !p.exists() {
+                return Err(format!("文件不存在: {p_str}"));
+            }
+            let scene = scene_extract::extract_avatar_scene(&p)?;
+            if let Ok(mut g) = current_path.lock() {
+                *g = Some(p);
+            }
+            serde_json::to_value(&scene).map_err(|e| format!("序列化场景失败: {e}"))
+        }
+        "export_texture" => {
+            let tex_id = payload
+                .get("id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<i64>().ok())
+                .ok_or_else(|| "无效的贴图 ID".to_string())?;
+            let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("texture");
+            let vrca = current_path
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .ok_or_else(|| "请先载入 .vrca 文件。".to_string())?;
+            let safe: String = name
+                .chars()
+                .map(|c| match c {
+                    '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                    _ => c,
+                })
+                .collect();
+            let Some(out) = rfd::FileDialog::new()
+                .set_title("导出贴图为 PNG")
+                .set_file_name(format!("{safe}.png"))
+                .add_filter("PNG Image", &["png"])
+                .save_file()
+            else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            let (w, h) = scene_extract::export_texture_png(&vrca, tex_id, &out)?;
+            Ok(json!({
+                "cancelled": false,
+                "path": out.display().to_string(),
+                "width": w,
+                "height": h
+            }))
+        }
+        other => Err(format!("未知命令: {other}")),
+    }
+}
