@@ -23,6 +23,7 @@ use wry::WebViewBuilder;
 #[derive(Debug)]
 enum UserEvent {
     EvalJs(String),
+    Quit,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,13 +47,20 @@ fn hide_console() {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 4 && args[1] == "--snapshot" {
+        if let Err(e) = run_gui(Some(args[2].clone()), Some(args[3].clone())) {
+            eprintln!("Snapshot 失败: {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
     if args.len() > 1 && args[1].starts_with("--") {
         let code = run_cli(&args[1..]);
         std::process::exit(code);
     }
     let initial_file = args.get(1).cloned().filter(|p| Path::new(p).exists());
     hide_console();
-    if let Err(e) = run_gui(initial_file) {
+    if let Err(e) = run_gui(initial_file, None) {
         eprintln!("GUI 启动失败: {e}");
         std::process::exit(1);
     }
@@ -247,7 +255,7 @@ fn push_event(proxy: &EventLoopProxy<UserEvent>, ev: &str, data: Value) {
     let _ = proxy.send_event(UserEvent::EvalJs(js));
 }
 
-fn run_gui(initial_file: Option<String>) -> Result<(), String> {
+fn run_gui(initial_file: Option<String>, snapshot_out: Option<String>) -> Result<(), String> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let current_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
@@ -289,6 +297,19 @@ fn run_gui(initial_file: Option<String>) -> Result<(), String> {
                 let Ok(req) = serde_json::from_str::<IpcReq>(&raw) else {
                     return;
                 };
+                if req.cmd == "save_snapshot" {
+                    let out = req.payload.get("out").and_then(|v| v.as_str()).unwrap_or("");
+                    let durl = req.payload.get("data_url").and_then(|v| v.as_str()).unwrap_or("");
+                    if let Some(b64) = durl.strip_prefix("data:image/png;base64,") {
+                        use base64::Engine;
+                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                            let _ = std::fs::write(out, &bytes);
+                            println!("[SNAPSHOT] Saved {} ({} bytes)", out, bytes.len());
+                        }
+                    }
+                    let _ = proxy_c.send_event(UserEvent::Quit);
+                    return;
+                }
                 match handle_ipc(&req.cmd, req.payload, &cur_c) {
                     Ok(v) => push_response(&proxy_c, req.id, true, v),
                     Err(e) => push_response(&proxy_c, req.id, false, Value::String(e)),
@@ -301,8 +322,12 @@ fn run_gui(initial_file: Option<String>) -> Result<(), String> {
     if let Some(p) = initial_file {
         let p_init = proxy.clone();
         thread::spawn(move || {
-            thread::sleep(std::time::Duration::from_millis(500));
-            push_event(&p_init, "file_dropped", json!({ "path": p }));
+            thread::sleep(std::time::Duration::from_millis(700));
+            if let Some(out) = snapshot_out {
+                push_event(&p_init, "snapshot_req", json!({ "path": p, "out": out }));
+            } else {
+                push_event(&p_init, "file_dropped", json!({ "path": p }));
+            }
         });
     }
 
@@ -315,6 +340,9 @@ fn run_gui(initial_file: Option<String>) -> Result<(), String> {
             } => *control_flow = ControlFlow::Exit,
             Event::UserEvent(UserEvent::EvalJs(js)) => {
                 let _ = webview.evaluate_script(&js);
+            }
+            Event::UserEvent(UserEvent::Quit) => {
+                *control_flow = ControlFlow::Exit;
             }
             _ => {}
         }

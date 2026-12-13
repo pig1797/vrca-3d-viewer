@@ -238,6 +238,8 @@ struct PendingMesh {
     index_bytes: Vec<u8>,
     submeshes: Vec<(usize, usize, i32, i32)>,
     blendshapes: Vec<String>,
+    bind_poses: Vec<[f32; 16]>,
+    legacy_skin: Vec<([f32; 4], [u32; 4])>,
 }
 
 #[derive(Clone)]
@@ -287,6 +289,7 @@ struct RendererEntry {
     kind: &'static str,
     enabled: bool,
     material_ids: Vec<i64>,
+    bone_ids: Vec<i64>,
 }
 
 pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
@@ -396,6 +399,7 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                             kind: "MeshRenderer",
                             enabled,
                             material_ids,
+                            bone_ids: Vec::new(),
                         });
                     }
                 }
@@ -406,6 +410,7 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                     let mesh_id = read_pptr_id(t.get("m_Mesh"));
                     let enabled = t.get("m_Enabled").and_then(|v| v.as_i64()).unwrap_or(1) != 0;
                     let material_ids = read_pptr_list(t.get("m_Materials"));
+                    let bone_ids = read_pptr_list(t.get("m_Bones"));
                     if go_id != 0 && mesh_id != 0 {
                         renderers.push(RendererEntry {
                             go_id,
@@ -413,6 +418,7 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                             kind: "SkinnedMeshRenderer",
                             enabled,
                             material_ids,
+                            bone_ids,
                         });
                     }
                 }
@@ -704,23 +710,106 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
             && active_in_hier.get(&tf_id).copied().unwrap_or(true);
         let world_mat = world_mats.get(&tf_id).copied().unwrap_or_else(mat4_identity);
 
-        let Some((mut positions, mut normals, uvs, sub_indices)) = decode_mesh_buffers(pm, vb)
+        let Some((mut positions, mut normals, uvs, sub_indices, skin_data)) =
+            decode_mesh_buffers(pm, vb)
         else {
             continue;
         };
 
-        // Transform vertices into WebGL right-handed world space (negate X)
+        // Precompute skin matrices (boneWorld * bindPose) for SkinnedMeshRenderer
         let n_verts = positions.len() / 3;
-        let apply_world = r.kind == "MeshRenderer" || !is_identity_mat(&world_mat);
+        let use_skinning = r.kind == "SkinnedMeshRenderer"
+            && !r.bone_ids.is_empty()
+            && !pm.bind_poses.is_empty()
+            && skin_data.len() == n_verts;
+        let skin_mats: Vec<[f32; 16]> = if use_skinning {
+            let count = r.bone_ids.len().min(pm.bind_poses.len());
+            (0..count)
+                .map(|b| {
+                    let bw = world_mats
+                        .get(&r.bone_ids[b])
+                        .copied()
+                        .unwrap_or_else(mat4_identity);
+                    mat4_mul(&bw, &pm.bind_poses[b])
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Transform vertices into WebGL right-handed world space (negate X)
+        let apply_world = !use_skinning && (r.kind == "MeshRenderer" || !is_identity_mat(&world_mat));
+        let has_normals = normals.len() == positions.len();
         for i in 0..n_verts {
             let px = positions[i * 3];
             let py = positions[i * 3 + 1];
             let pz = positions[i * 3 + 2];
-            let (wx, wy, wz) = if apply_world {
-                transform_point(&world_mat, px, py, pz)
+            let (wx, wy, wz, wnx, wny, wnz) = if use_skinning {
+                let (w4, idx4) = skin_data[i];
+                let mut sx = 0.0f32;
+                let mut sy = 0.0f32;
+                let mut sz = 0.0f32;
+                let mut snx = 0.0f32;
+                let mut sny = 0.0f32;
+                let mut snz = 0.0f32;
+                let mut wsum = 0.0f32;
+                let (nx, ny, nz) = if has_normals {
+                    (normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2])
+                } else {
+                    (0.0, 1.0, 0.0)
+                };
+                for k in 0..4 {
+                    let wk = w4[k];
+                    let bi = idx4[k] as usize;
+                    if wk > 1e-5 && bi < skin_mats.len() {
+                        let m = &skin_mats[bi];
+                        let (tx, ty, tz) = transform_point(m, px, py, pz);
+                        sx += tx * wk;
+                        sy += ty * wk;
+                        sz += tz * wk;
+                        if has_normals {
+                            snx += (m[0] * nx + m[4] * ny + m[8] * nz) * wk;
+                            sny += (m[1] * nx + m[5] * ny + m[9] * nz) * wk;
+                            snz += (m[2] * nx + m[6] * ny + m[10] * nz) * wk;
+                        }
+                        wsum += wk;
+                    }
+                }
+                if wsum > 1e-4 {
+                    let inv = 1.0 / wsum;
+                    let nlen = (snx * snx + sny * sny + snz * snz).sqrt();
+                    let (fnx, fny, fnz) = if nlen > 1e-6 {
+                        (snx / nlen, sny / nlen, snz / nlen)
+                    } else {
+                        (0.0, 1.0, 0.0)
+                    };
+                    (sx * inv, sy * inv, sz * inv, fnx, fny, fnz)
+                } else {
+                    let (tx, ty, tz) = transform_point(&world_mat, px, py, pz);
+                    let (tnx, tny, tnz) = if has_normals {
+                        transform_normal(&world_mat, nx, ny, nz)
+                    } else {
+                        (0.0, 1.0, 0.0)
+                    };
+                    (tx, ty, tz, tnx, tny, tnz)
+                }
+            } else if apply_world {
+                let (tx, ty, tz) = transform_point(&world_mat, px, py, pz);
+                let (tnx, tny, tnz) = if has_normals {
+                    transform_normal(&world_mat, normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2])
+                } else {
+                    (0.0, 1.0, 0.0)
+                };
+                (tx, ty, tz, tnx, tny, tnz)
             } else {
-                (px, py, pz)
+                let (tnx, tny, tnz) = if has_normals {
+                    (normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2])
+                } else {
+                    (0.0, 1.0, 0.0)
+                };
+                (px, py, pz, tnx, tny, tnz)
             };
+
             // Convert Unity LH -> WebGL RH
             let gx = -wx;
             let gy = wy;
@@ -738,15 +827,7 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                 bmax[2] = bmax[2].max(gz);
             }
 
-            if normals.len() == positions.len() {
-                let nx = normals[i * 3];
-                let ny = normals[i * 3 + 1];
-                let nz = normals[i * 3 + 2];
-                let (wnx, wny, wnz) = if apply_world {
-                    transform_normal(&world_mat, nx, ny, nz)
-                } else {
-                    (nx, ny, nz)
-                };
+            if has_normals {
                 normals[i * 3] = -wnx;
                 normals[i * 3 + 1] = wny;
                 normals[i * 3 + 2] = wnz;
@@ -1155,6 +1236,36 @@ fn parse_pending_mesh(
         }
     }
 
+    let mut bind_poses: Vec<[f32; 16]> = Vec::new();
+    if let Some(arr) = t.get("m_BindPose").and_then(unwrap_array) {
+        bind_poses.reserve(arr.len());
+        for m in arr {
+            let e = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            // Unity Matrix4x4f e{row}{col} -> column-major [col0, col1, col2, col3]
+            bind_poses.push([
+                e("e00"), e("e10"), e("e20"), e("e30"),
+                e("e01"), e("e11"), e("e21"), e("e31"),
+                e("e02"), e("e12"), e("e22"), e("e32"),
+                e("e03"), e("e13"), e("e23"), e("e33"),
+            ]);
+        }
+    }
+
+    let mut legacy_skin: Vec<([f32; 4], [u32; 4])> = Vec::new();
+    if let Some(arr) = t.get("m_Skin").and_then(unwrap_array) {
+        if arr.len() == vertex_count {
+            legacy_skin.reserve(arr.len());
+            for bw in arr {
+                let wf = |k: &str| bw.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                let bi = |k: &str| bw.get(k).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32;
+                legacy_skin.push((
+                    [wf("weight[0]"), wf("weight[1]"), wf("weight[2]"), wf("weight[3]")],
+                    [bi("boneIndex[0]"), bi("boneIndex[1]"), bi("boneIndex[2]"), bi("boneIndex[3]")],
+                ));
+            }
+        }
+    }
+
     Some(PendingMesh {
         mesh_id,
         name,
@@ -1166,6 +1277,8 @@ fn parse_pending_mesh(
         index_bytes,
         submeshes,
         blendshapes,
+        bind_poses,
+        legacy_skin,
     })
 }
 
@@ -1248,10 +1361,40 @@ fn read_channel_f32(vb: &[u8], off: usize, fmt: u8) -> f32 {
     }
 }
 
+fn read_channel_u32(vb: &[u8], off: usize, fmt: u8) -> u32 {
+    match fmt {
+        2 | 6 => vb.get(off).copied().unwrap_or(0) as u32,
+        3 | 7 => vb.get(off).map(|&b| (b as i8).max(0) as u32).unwrap_or(0),
+        4 | 8 => {
+            if off + 2 <= vb.len() {
+                u16::from_le_bytes([vb[off], vb[off + 1]]) as u32
+            } else {
+                0
+            }
+        }
+        5 | 9 => {
+            if off + 2 <= vb.len() {
+                i16::from_le_bytes([vb[off], vb[off + 1]]).max(0) as u32
+            } else {
+                0
+            }
+        }
+        10 | 11 => {
+            if off + 4 <= vb.len() {
+                u32::from_le_bytes([vb[off], vb[off + 1], vb[off + 2], vb[off + 3]])
+            } else {
+                0
+            }
+        }
+        0 => read_channel_f32(vb, off, 0).max(0.0) as u32,
+        _ => 0,
+    }
+}
+
 fn decode_mesh_buffers(
     pm: &PendingMesh,
     vb: &[u8],
-) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<Vec<u32>>)> {
+) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<Vec<u32>>, Vec<([f32; 4], [u32; 4])>)> {
     let mut stream_strides = [0usize; 4];
     for &(stream, offset, fmt, dim_raw) in &pm.channels {
         let dim = (dim_raw & 0x0F) as usize;
@@ -1327,6 +1470,45 @@ fn decode_mesh_buffers(
         }
     }
 
+    // Channel 12: BlendWeight, Channel 13: BlendIndices (Unity 2019-2022)
+    let mut skin_data: Vec<([f32; 4], [u32; 4])> = Vec::new();
+    if let (Some(&(ws, woff, wfmt, wdim)), Some(&(is, ioff, ifmt, idim))) =
+        (pm.channels.get(12), pm.channels.get(13))
+    {
+        let wd = (wdim & 0x0F) as usize;
+        let id = (idim & 0x0F) as usize;
+        let wstride = stream_strides[ws as usize];
+        let wbase = stream_offsets[ws as usize];
+        let istride = stream_strides[is as usize];
+        let ibase = stream_offsets[is as usize];
+        if wd > 0
+            && id > 0
+            && wstride > 0
+            && istride > 0
+            && wbase + pm.vertex_count * wstride <= vb.len()
+            && ibase + pm.vertex_count * istride <= vb.len()
+        {
+            let wesz = channel_elem_size(wfmt);
+            let iesz = channel_elem_size(ifmt);
+            let n_inf = wd.min(id).min(4);
+            skin_data.reserve(pm.vertex_count);
+            for v in 0..pm.vertex_count {
+                let wb = wbase + v * wstride + woff as usize;
+                let ib = ibase + v * istride + ioff as usize;
+                let mut w4 = [0.0f32; 4];
+                let mut i4 = [0u32; 4];
+                for k in 0..n_inf {
+                    w4[k] = read_channel_f32(vb, wb + k * wesz, wfmt);
+                    i4[k] = read_channel_u32(vb, ib + k * iesz, ifmt);
+                }
+                skin_data.push((w4, i4));
+            }
+        }
+    }
+    if skin_data.is_empty() && pm.legacy_skin.len() == pm.vertex_count {
+        skin_data = pm.legacy_skin.clone();
+    }
+
     // Indices per submesh
     let idx_sz = if pm.index_format == 1 { 4usize } else { 2usize };
     let mut sub_indices = Vec::new();
@@ -1369,7 +1551,7 @@ fn decode_mesh_buffers(
         sub_indices.push(out_idx);
     }
 
-    Some((positions, normals, uvs, sub_indices))
+    Some((positions, normals, uvs, sub_indices, skin_data))
 }
 
 fn unwrap_pair(v: &TtValue) -> Option<(&TtValue, &TtValue)> {
@@ -1451,7 +1633,7 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
 
     let mut emission_tex_id = 0i64;
     let mut emission_color = [0.0f32, 0.0, 0.0];
-    let mut use_emission = false;
+    let mut explicit_use_emission: Option<bool> = None;
 
     let mut alpha_mask_id = 0i64;
     let mut alpha_mask_mode = 0i32;
@@ -1468,6 +1650,7 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
     let mut alpha_cutoff = 0.05f32;
     let mut explicit_trans_flag = false;
     let mut explicit_cutout_flag = false;
+    let mut zwrite_on: Option<bool> = None;
 
     let render_queue = t
         .get("m_CustomRenderQueue")
@@ -1551,6 +1734,9 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
                             explicit_trans_flag = true;
                         }
                     }
+                    "_ZWrite" => {
+                        zwrite_on = Some(fv >= 0.5);
+                    }
                     "_UseShadow" => {
                         if fv >= 0.5 {
                             has_toon_props = true;
@@ -1570,9 +1756,7 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
                         matcap_blend = fv.clamp(0.0, 1.0);
                     }
                     "_UseEmission" | "_EnableEmission" | "_EmissionEnabled" => {
-                        if fv >= 0.5 {
-                            use_emission = true;
-                        }
+                        explicit_use_emission = Some(fv >= 0.5);
                     }
                     "_AlphaMaskMode" => alpha_mask_mode = fv.round() as i32,
                     "_Metallic" => {
@@ -1619,9 +1803,6 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
                     }
                     "_EmissionColor" => {
                         emission_color = [r.clamp(0.0, 3.0), g.clamp(0.0, 3.0), b.clamp(0.0, 3.0)];
-                        if r + g + b > 0.08 {
-                            use_emission = true;
-                        }
                     }
                     _ => {}
                 }
@@ -1678,16 +1859,28 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
     } else if matcap_tex_id != 0 && matcap_blend <= 0.01 {
         matcap_blend = 0.65;
     }
+    let use_emission = match explicit_use_emission {
+        Some(flag) => flag,
+        None => {
+            emission_tex_id != 0
+                && (emission_color[0] + emission_color[1] + emission_color[2]) > 0.08
+        }
+    };
     if !use_emission {
         emission_tex_id = 0;
         emission_color = [0.0, 0.0, 0.0];
     }
 
     let is_glass = shader_is_glass || name_is_glass;
+    // LilToon Stencil face/hair materials often use Hidden/lilToonTransparent with _ZWrite=1;
+    // only put materials in the depthMask(false) transparent pass when actually translucent.
+    let writes_depth = zwrite_on == Some(true);
     let transparent = is_glass
         || color[3] < 0.95
         || is_name_trans
-        || (!is_core_opaque && (shader_is_transparent || (render_queue >= 3000 && explicit_trans_flag)));
+        || (!is_core_opaque
+            && !writes_depth
+            && (shader_is_transparent || (render_queue >= 3000 && explicit_trans_flag)));
     let cutout = !transparent && (shader_is_cutout || explicit_cutout_flag || alpha_mask_mode >= 1);
 
     // Per-material auto routing: JP Toon (lilToon/MToon/UTS) vs Western PBR (Standard/URP/Poiyomi PBR)

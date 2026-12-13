@@ -378,6 +378,18 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   };
   window.__onIpcEv = (ev, data) => {
     if (ev === "file_dropped" && data && data.path) loadVrca(data.path);
+    if (ev === "snapshot_req" && data && data.path && data.out) {
+      loadVrca(data.path).then(() => {
+        setTimeout(() => {
+          try {
+            const durl = canvas.toDataURL("image/png");
+            ipcCall("save_snapshot", { out: data.out, data_url: durl });
+          } catch (e) {
+            ipcCall("save_snapshot", { out: data.out, data_url: "" });
+          }
+        }, 1600);
+      });
+    }
   };
 
   function toast(msg, err) {
@@ -412,7 +424,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 
   // WebGL2 Renderer
   const canvas = document.getElementById("glCanvas");
-  const gl = canvas.getContext("webgl2", { antialias: true, alpha: true });
+  const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, preserveDrawingBuffer: true });
   let scene = null;
   let glMeshes = [];
   let glTextures = {};
@@ -602,7 +614,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         vec3 vn = normalize(vViewRot * n);
         vec2 mcUv = clamp(vn.xy * 0.49 + 0.5, 0.01, 0.99);
         vec3 mc = toLinear(texture(uMatCapTex, mcUv).rgb * uMatCapColor.rgb);
-        lit += mc * uMatCapBlend * 0.48;
+        lit = mix(lit, lit * (0.65 + 0.65 * mc) + mc * 0.16, clamp(uMatCapBlend, 0.0, 0.75));
       }
 
       // Self-illumination Emission
@@ -1434,7 +1446,6 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       initWheelState(scene);
       document.getElementById("vpEmpty").style.display = "none";
       uploadSceneToGpu(scene);
-      evalFxAndApply();
       renderMeshList();
       renderInspector();
       toast("载入完成：" + scene.avatar_name + " (" + scene.elapsed_ms + " ms)");
