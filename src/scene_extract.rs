@@ -677,6 +677,7 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
     let mut all_blendshapes: Vec<MeshBlendShapes> = Vec::new();
     let mut seen_bs_meshes: HashSet<i64> = HashSet::new();
 
+    let mut mesh_bounds: Vec<([f32; 3], [f32; 3])> = Vec::new();
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
 
@@ -740,6 +741,8 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         // Transform vertices into WebGL right-handed world space (negate X)
         let apply_world = !use_skinning && (r.kind == "MeshRenderer" || !is_identity_mat(&world_mat));
         let has_normals = normals.len() == positions.len();
+        let mut mmin = [f32::INFINITY; 3];
+        let mut mmax = [f32::NEG_INFINITY; 3];
         for i in 0..n_verts {
             let px = positions[i * 3];
             let py = positions[i * 3 + 1];
@@ -819,12 +822,12 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
             positions[i * 3 + 2] = gz;
 
             if is_active && gx.is_finite() && gy.is_finite() && gz.is_finite() {
-                bmin[0] = bmin[0].min(gx);
-                bmin[1] = bmin[1].min(gy);
-                bmin[2] = bmin[2].min(gz);
-                bmax[0] = bmax[0].max(gx);
-                bmax[1] = bmax[1].max(gy);
-                bmax[2] = bmax[2].max(gz);
+                mmin[0] = mmin[0].min(gx);
+                mmin[1] = mmin[1].min(gy);
+                mmin[2] = mmin[2].min(gz);
+                mmax[0] = mmax[0].max(gx);
+                mmax[1] = mmax[1].max(gy);
+                mmax[2] = mmax[2].max(gz);
             }
 
             if has_normals {
@@ -832,6 +835,10 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                 normals[i * 3 + 1] = wny;
                 normals[i * 3 + 2] = wnz;
             }
+        }
+
+        if mmin[0].is_finite() {
+            mesh_bounds.push((mmin, mmax));
         }
 
         // Flip triangle winding due to X-negation and compute normals if missing
@@ -934,7 +941,9 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         }
 
         if need_normals {
-            for i in 0..n_verts {
+            let mut mmin = [f32::INFINITY; 3];
+        let mut mmax = [f32::NEG_INFINITY; 3];
+        for i in 0..n_verts {
                 let nx = normals[i * 3];
                 let ny = normals[i * 3 + 1];
                 let nz = normals[i * 3 + 2];
@@ -989,6 +998,27 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
         });
     }
 
+    // Outlier-resistant bounds: ignore >8m skyboxes/world props if normal avatar meshes exist
+    let normal_bounds: Vec<&([f32; 3], [f32; 3])> = mesh_bounds
+        .iter()
+        .filter(|(mn, mx)| {
+            let dx = mx[0] - mn[0];
+            let dy = mx[1] - mn[1];
+            let dz = mx[2] - mn[2];
+            (dx * dx + dy * dy + dz * dz).sqrt() <= 8.0
+        })
+        .collect();
+    let use_bounds: Vec<&([f32; 3], [f32; 3])> = if !normal_bounds.is_empty() {
+        normal_bounds
+    } else {
+        mesh_bounds.iter().collect()
+    };
+    for (mn, mx) in use_bounds {
+        for a in 0..3 {
+            bmin[a] = bmin[a].min(mn[a]);
+            bmax[a] = bmax[a].max(mx[a]);
+        }
+    }
     if !bmin[0].is_finite() {
         bmin = [-0.5, 0.0, -0.5];
         bmax = [0.5, 1.6, 0.5];
@@ -1652,12 +1682,13 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
 
     let mut matcap_tex_id = 0i64;
     let mut matcap_color = [1.0f32, 1.0, 1.0, 1.0];
-    let mut matcap_blend = 0.0f32;
+    let mut explicit_matcap_blend: Option<f32> = None;
     let mut use_matcap = false;
 
     let mut emission_tex_id = 0i64;
     let mut emission_color = [0.0f32, 0.0, 0.0];
     let mut explicit_use_emission: Option<bool> = None;
+    let mut explicit_emission_strength: Option<f32> = None;
 
     let mut alpha_mask_id = 0i64;
     let mut alpha_mask_mode = 0i32;
@@ -1670,6 +1701,7 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
     let mut metallic = 0.0f32;
     let mut smoothness = 0.35f32;
     let mut has_pbr_props = false;
+    let mut has_metallic_map = false;
 
     let mut alpha_cutoff = 0.05f32;
     let mut explicit_trans_flag = false;
@@ -1776,11 +1808,14 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
                             use_matcap = true;
                         }
                     }
-                    "_MatCapBlend" | "_MatcapBlend" | "_MatCapStrength" => {
-                        matcap_blend = fv.clamp(0.0, 1.0);
+                    "_MatCapBlend" | "_MatcapBlend" | "_MatCapStrength" | "_MatcapStrength" => {
+                        explicit_matcap_blend = Some(fv.clamp(0.0, 1.0));
                     }
                     "_UseEmission" | "_EnableEmission" | "_EmissionEnabled" => {
                         explicit_use_emission = Some(fv >= 0.5);
+                    }
+                    "_EmissionStrength" | "_EmissionBlend" | "_EmissionPower" => {
+                        explicit_emission_strength = Some(fv.clamp(0.0, 2.0));
                     }
                     "_AlphaMaskMode" => alpha_mask_mode = fv.round() as i32,
                     "_Metallic" => {
@@ -1872,27 +1907,42 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
                 }
                 if k == "_MetallicGlossMap" || k == "_MetallicMap" || k == "_SpecGlossMap" {
                     has_pbr_props = true;
+                    has_metallic_map = true;
                 }
             }
         }
     }
 
-    if !use_matcap {
+    let mut matcap_blend = explicit_matcap_blend.unwrap_or(if use_matcap { 0.45 } else { 0.0 });
+    if !use_matcap || matcap_tex_id == 0 || matcap_blend <= 0.01 {
         matcap_tex_id = 0;
         matcap_blend = 0.0;
-    } else if matcap_tex_id != 0 && matcap_blend <= 0.01 {
-        matcap_blend = 0.65;
     }
+
+    let is_poiyomi = low_shader.contains("poiyomi");
+    let em_strength = match explicit_emission_strength {
+        Some(s) => s,
+        None => if is_poiyomi { 0.0 } else { 1.0 },
+    };
     let use_emission = match explicit_use_emission {
-        Some(flag) => flag,
+        Some(flag) => flag && em_strength > 0.02,
         None => {
             emission_tex_id != 0
+                && em_strength > 0.02
                 && (emission_color[0] + emission_color[1] + emission_color[2]) > 0.08
         }
     };
-    if !use_emission {
+    // Never blast solid untextured emission onto whole meshes unless explicitly intended with a map
+    if !use_emission || (emission_tex_id == 0 && (is_core_opaque || em_strength <= 0.05)) {
         emission_tex_id = 0;
         emission_color = [0.0, 0.0, 0.0];
+    } else {
+        let sc = em_strength.min(1.1);
+        emission_color = [
+            (emission_color[0] * sc).min(1.3),
+            (emission_color[1] * sc).min(1.3),
+            (emission_color[2] * sc).min(1.3),
+        ];
     }
 
     let is_glass = shader_is_glass || name_is_glass;
@@ -1907,13 +1957,23 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
             && (shader_is_transparent || (render_queue >= 3000 && explicit_trans_flag)));
     let cutout = !transparent && (shader_is_cutout || explicit_cutout_flag || alpha_mask_mode >= 1);
 
-    // Per-material auto routing: JP Toon (lilToon/MToon/UTS) vs Western PBR (Standard/URP/Poiyomi PBR)
+    // Per-material auto routing: JP Toon (lilToon/MToon/UTS/Poiyomi Toon) vs Western PBR (Standard/URP/Metallic Poiyomi)
+    let is_skin_or_face = low_name.contains("face")
+        || low_name.contains("skin")
+        || low_name.contains("body")
+        || low_name.contains("head");
     let shader_kind = if low_shader.contains("liltoon")
         || low_shader.contains("mtoon")
         || low_shader.contains("uts")
         || low_shader.contains("arktoon")
     {
-        if metallic > 0.55 && smoothness > 0.6 {
+        if metallic > 0.55 && smoothness > 0.6 && !is_skin_or_face {
+            "pbr"
+        } else {
+            "toon"
+        }
+    } else if is_poiyomi {
+        if (metallic > 0.25 || has_metallic_map) && !is_skin_or_face {
             "pbr"
         } else {
             "toon"
@@ -1921,8 +1981,7 @@ fn parse_material_props(mat_name: &str, shader_name: &str, t: &TtValue) -> Parse
     } else if low_shader.contains("standard")
         || low_shader.contains("universal")
         || low_shader.contains("urp/lit")
-        || low_shader.contains("poiyomi")
-        || (has_pbr_props && !has_toon_props)
+        || (has_pbr_props && !has_toon_props && !is_skin_or_face)
     {
         "pbr"
     } else {

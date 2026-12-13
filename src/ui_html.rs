@@ -808,10 +808,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     const cx = (bmin[0] + bmax[0]) * 0.5;
     const cy = (bmin[1] + bmax[1]) * 0.5;
     const cz = (bmin[2] + bmax[2]) * 0.5;
-    const radius = Math.max(0.25, Math.hypot(bmax[0]-bmin[0], bmax[1]-bmin[1], bmax[2]-bmin[2]) * 0.55);
+    const radius = Math.max(0.008, Math.hypot(bmax[0]-bmin[0], bmax[1]-bmin[1], bmax[2]-bmin[2]) * 0.55);
     cam.tx = cx; cam.ty = cy; cam.tz = cz;
     cam.dist = radius * 2.4;
-    cam.baseDist = cam.dist; cam.baseTy = cy;
+    cam.baseDist = cam.dist; cam.baseTy = cy; cam.baseTx = cx; cam.baseTz = cz;
     cam.yaw = 0.25; cam.pitch = 0.12;
   }
 
@@ -833,7 +833,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     gl.enable(gl.DEPTH_TEST);
 
     const aspect = canvas.width / Math.max(1, canvas.height);
-    const proj = mat4Perspective(42 * Math.PI / 180, aspect, 0.02, 200.0);
+    const nearP = Math.max(0.0005, cam.dist * 0.004);
+    const farP = Math.max(200.0, cam.dist * 40.0);
+    const proj = mat4Perspective(42 * Math.PI / 180, aspect, nearP, farP);
     const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
     const ex = cam.tx + cam.dist * cp * Math.sin(cam.yaw);
     const ey = cam.ty + cam.dist * sp;
