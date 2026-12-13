@@ -879,6 +879,30 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
             let id_or_empty = |v: i64| if v != 0 { v.to_string() } else { String::new() };
             let pm_opt = mat_map.get(&mat_id);
 
+            let go_name_check = go_names.get(&r.go_id).map(|s| s.as_str()).unwrap_or("");
+            let go_low = go_name_check.to_ascii_lowercase();
+            let mesh_low = pm.name.to_ascii_lowercase();
+            let mat_low = pm_opt.map(|m| m.name.to_ascii_lowercase()).unwrap_or_default();
+            let obj_is_glasses = go_low.contains("glass")
+                || go_low.contains("lens")
+                || go_low.contains("megane")
+                || go_name_check.contains("眼镜")
+                || go_name_check.contains("镜片")
+                || mesh_low.contains("glass")
+                || mesh_low.contains("lens")
+                || mesh_low.contains("megane")
+                || pm.name.contains("眼镜")
+                || pm.name.contains("镜片");
+            let mat_is_frame = mat_low.contains("frame")
+                || mat_low.contains("metal")
+                || mat_low.contains("rim")
+                || mat_low.contains("gold")
+                || mat_low.contains("silver")
+                || pm_opt.map(|m| m.name.contains("框") || m.metallic > 0.45).unwrap_or(false);
+            let eff_is_glass = pm_opt.map(|m| m.is_glass).unwrap_or(false)
+                || (obj_is_glasses && !mat_is_frame && pm_opt.map(|m| m.main_tex_id == 0 || m.transparent || m.color[3] < 0.99 || m.smoothness > 0.3).unwrap_or(true));
+            let eff_transparent = pm_opt.map(|m| m.transparent).unwrap_or(false) || eff_is_glass;
+
             submeshes_out.push(SubMeshPayload {
                 indices_b64: B64.encode(u32_slice_as_bytes(&idx_vec)),
                 index_count: idx_vec.len(),
@@ -904,8 +928,8 @@ pub fn extract_avatar_scene(path: &Path) -> Result<AvatarScenePayload, String> {
                 smoothness: pm_opt.map(|m| m.smoothness).unwrap_or(0.35),
                 alpha_cutoff: pm_opt.map(|m| m.alpha_cutoff).unwrap_or(0.05),
                 cutout: pm_opt.map(|m| m.cutout).unwrap_or(false),
-                transparent: pm_opt.map(|m| m.transparent).unwrap_or(false),
-                is_glass: pm_opt.map(|m| m.is_glass).unwrap_or(false),
+                transparent: eff_transparent,
+                is_glass: eff_is_glass,
             });
         }
 

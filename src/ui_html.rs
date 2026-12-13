@@ -623,13 +623,13 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         lit += emTex * toLinear(max(uEmissionColor, vec3(0.0))) * 0.85;
       }
 
-      // Realistic translucent Glass / Refraction lenses
+      // Realistic crystal-clear translucent Glass / Refraction lenses
       float outA = 1.0;
       if (uIsGlass == 1 && uMode != 1) {
         vec3 h = normalize(l1 + v);
-        float glint = pow(max(dot(n, h), 0.0), 64.0) * 0.9;
-        lit = mix(lit, vec3(0.85, 0.92, 1.0), 0.35 * fresnel) + vec3(glint);
-        outA = clamp(0.14 + 0.52 * fresnel + glint * 0.5, 0.14, 0.72);
+        float glint = pow(max(dot(n, h), 0.0), 72.0) * 0.85;
+        lit = mix(lit * 0.45, vec3(0.88, 0.94, 1.0), 0.35 + 0.45 * fresnel) + vec3(glint);
+        outA = clamp(0.09 + 0.32 * fresnel + glint * 0.4, 0.09, 0.44);
       } else if (uTransparent == 1) {
         outA = clamp(alpha, 0.04, 0.96);
       }
@@ -828,7 +828,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     resizeCanvas();
     if (autoSpin) cam.yaw += 0.008;
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0, 0, 0, 0);
+    gl.clearColor(0.055, 0.071, 0.106, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
 
