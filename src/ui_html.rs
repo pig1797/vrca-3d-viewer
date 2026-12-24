@@ -3,59 +3,59 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>VRCA 3D Viewer · 眠川</title>
+<title>VRCA 3D Viewer</title>
 <style>
 :root {
-  --bg: #0b0e14;
-  --panel: #121722;
-  --panel2: #192130;
-  --border: #263146;
-  --text: #e6edf7;
-  --muted: #8a99b5;
-  --accent: #3b82f6;
-  --cyan: #06b6d4;
-  --ok: #22c55e;
+  --bg: #0f1218;
+  --panel: #161b24;
+  --panel2: #1d2431;
+  --border: #2a3345;
+  --text: #e6ebf5;
+  --muted: #8b96aa;
+  --accent: #38bdf8;
+  --accent-strong: #0ea5e9;
+  --ok: #2ecc71;
   --warn: #eab308;
   --err: #ef4444;
+  --radius: 6px;
+  --font-ui: "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", "Malgun Gothic", sans-serif;
+  --font-mono: Consolas, "Microsoft YaHei UI", "Yu Gothic UI", "Malgun Gothic", monospace;
 }
 * { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden;
   background: var(--bg); color: var(--text);
-  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; font-size: 12.5px;
+  font-family: var(--font-ui); font-size: 13px;
 }
 .shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
 .topbar {
-  height: 48px; background: var(--panel); border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between; padding: 0 14px; gap: 12px;
+  height: 46px; background: var(--panel); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; padding: 0 12px; gap: 12px;
   flex-shrink: 0;
 }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; }
-.brand-dot {
-  width: 10px; height: 10px; border-radius: 50%;
-  background: linear-gradient(135deg, var(--accent), var(--cyan));
-  box-shadow: 0 0 10px rgba(6,182,212,.6);
-}
-.top-mid { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 620px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; white-space: nowrap; }
+.top-mid { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 640px; min-width: 0; }
 .file-pill {
-  flex: 1; background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+  flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 5px 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  font-family: Consolas, monospace; font-size: 11.5px;
+  font-family: var(--font-mono); font-size: 12px;
 }
-.lang-bar { display: flex; gap: 4px; }
+.lang-bar { display: flex; gap: 4px; flex-shrink: 0; }
 .lang-btn {
-  background: var(--panel2); color: var(--muted); border: 1px solid var(--border);
-  border-radius: 6px; padding: 4px 8px; font-size: 11px; cursor: pointer;
+  background: transparent; color: var(--muted); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 4px 8px; font-size: 11.5px; cursor: pointer; font-family: inherit;
 }
-.lang-btn:hover { color: #fff; border-color: var(--accent); }
-.lang-btn.active { background: rgba(59,130,246,.22); border-color: var(--accent); color: #fff; font-weight: 600; }
+.lang-btn:hover { color: var(--text); border-color: var(--accent); }
+.lang-btn.active { background: rgba(56,189,248,.16); border-color: var(--accent); color: #fff; font-weight: 600; }
 button {
   background: var(--panel2); color: var(--text); border: 1px solid var(--border);
-  border-radius: 7px; padding: 6px 11px; cursor: pointer; font-size: 12px; white-space: nowrap;
+  border-radius: var(--radius); padding: 5px 10px; cursor: pointer; font-size: 12px; white-space: nowrap;
+  font-family: inherit;
 }
 button:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
-button.primary { background: linear-gradient(135deg, #2563eb, #0891b2); border-color: transparent; color: #fff; font-weight: 600; }
-button.toggled { background: rgba(59,130,246,.25); border-color: var(--accent); color: #fff; }
+button.primary { background: var(--accent-strong); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.primary:hover:not(:disabled) { background: #0284c7; border-color: #7dd3fc; }
+button.toggled { background: rgba(56,189,248,.22); border-color: var(--accent); color: #fff; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 
 .workspace {
@@ -68,78 +68,91 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 }
 .pane.right { border-right: none; border-left: 1px solid var(--border); }
 .pane-head {
-  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  padding: 9px 12px; border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600;
 }
 .pane-search { padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .pane-search input {
   width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
-  border-radius: 6px; padding: 6px 9px; font-size: 12px; outline: none;
+  border-radius: var(--radius); padding: 5px 9px; font-size: 12px; outline: none; font-family: inherit;
 }
 .pane-search input:focus { border-color: var(--accent); }
 .pane-body { flex: 1; overflow-y: auto; padding: 8px; }
 
 .viewport-wrap {
-  position: relative; background: radial-gradient(circle at 50% 35%, #172033 0%, #090c12 100%);
+  position: relative; background: var(--bg);
   min-width: 0; min-height: 0; overflow: hidden;
 }
 #glCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
 #glCanvas:active { cursor: grabbing; }
 .vp-toolbar {
-  position: absolute; top: 12px; left: 12px; display: flex; gap: 6px; flex-wrap: wrap; z-index: 5;
+  position: absolute; top: 10px; left: 10px; right: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  z-index: 5; pointer-events: none;
 }
-.vp-hint {
-  position: absolute; bottom: 10px; left: 12px; background: rgba(11,14,20,.78);
-  border: 1px solid var(--border); border-radius: 7px; padding: 5px 10px;
-  font-size: 11px; color: var(--muted); pointer-events: none;
+.vp-toolbar > * { pointer-events: auto; }
+.vp-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.seg-group {
+  display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius);
+  overflow: hidden; background: var(--panel);
 }
+.seg-group button {
+  border: none; border-right: 1px solid var(--border); border-radius: 0;
+  background: transparent; padding: 5px 9px;
+}
+.seg-group button:last-child { border-right: none; }
+.seg-group button.toggled { background: rgba(56,189,248,.22); color: #fff; }
 .vp-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  text-align: center; gap: 10px; color: var(--muted); pointer-events: none;
+  text-align: center; gap: 10px; padding: 24px; color: var(--muted);
 }
-.vp-empty h2 { margin: 0; color: var(--text); font-size: 18px; }
+.vp-empty h2 { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; }
+.vp-empty.is-error h2 { color: var(--err); }
+.vp-empty-msg {
+  max-width: 460px; font-family: var(--font-mono); font-size: 12px; color: var(--muted);
+  word-break: break-word; white-space: pre-wrap;
+}
 .vp-loading {
   position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
-  background: rgba(9,12,18,.82); z-index: 20; font-size: 14px; font-weight: 600; color: #fff;
+  background: rgba(15,18,24,.84); z-index: 20; font-size: 13.5px; font-weight: 600; color: #fff;
 }
 .vp-loading.show { display: flex; }
 
-.hier-body { flex: 1; overflow-y: auto; padding: 2px 0; background: #1e2128; }
+.hier-body { flex: 1; overflow-y: auto; padding: 2px 0; background: var(--panel); }
 .mesh-row {
   display: flex; align-items: center; gap: 3px; height: 22px; line-height: 22px;
   padding-right: 8px; cursor: pointer; user-select: none; position: relative;
   border-left: 2px solid transparent;
 }
-.mesh-row:nth-child(even) { background: rgba(255,255,255,.018); }
-.mesh-row:hover { background: rgba(255,255,255,.07); }
-.mesh-row.sel { background: #2c5d87 !important; border-left-color: #ff9922; color: #fff; }
-.mesh-row.off .mesh-name { color: #717b8c; font-style: italic; text-decoration: line-through; }
+.mesh-row:hover { background: rgba(255,255,255,.06); }
+.mesh-row.sel { background: rgba(56,189,248,.20); border-left-color: var(--accent); color: #fff; }
+.mesh-row.off .mesh-name { color: var(--muted); font-style: italic; text-decoration: line-through; }
 .vis-gutter {
   width: 24px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
   flex-shrink: 0; border-right: 1px solid rgba(255,255,255,.06); cursor: pointer;
 }
 .vis-gutter:hover { background: rgba(255,255,255,.10); }
 .vis-ico { width: 13px; height: 13px; display: block; }
-.vis-ico.on { color: #38bdf8; }
-.vis-ico.off { color: #f87171; }
+.vis-ico.on { color: var(--accent); }
+.vis-ico.off { color: var(--err); }
 .tree-indent { display: inline-flex; align-items: center; height: 22px; flex-shrink: 0; }
-.tree-guide { width: 13px; height: 22px; border-left: 1px solid rgba(255,255,255,.08); margin-left: 5px; flex-shrink: 0; }
+.tree-guide { width: 8px; height: 22px; border-left: 1px solid rgba(255,255,255,.08); margin-left: 2px; flex-shrink: 0; }
 .tree-arrow {
   width: 14px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
-  color: #9ca3af; font-size: 9px; flex-shrink: 0;
+  color: var(--muted); font-size: 9px; flex-shrink: 0;
 }
 .tree-arrow:hover { color: #fff; }
 .tree-ico {
   width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center;
   flex-shrink: 0; margin-right: 2px;
 }
-.mesh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #dce2ec; }
+.mesh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text); }
 .mesh-row.sel .mesh-name { color: #fff; font-weight: 500; }
 .hier-footer {
   border-top: 1px solid var(--border); padding: 6px 10px; background: var(--panel);
-  font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; min-height: 28px;
+  font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; min-height: 28px;
 }
-.hier-footer input[type=checkbox] { accent-color: #38bdf8; cursor: pointer; }
+.hier-footer input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
 .hier-tools {
   display: flex; align-items: center; gap: 5px; margin-top: 6px;
 }
@@ -147,116 +160,122 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   flex: 1; padding: 3px 6px; font-size: 11px; border-radius: 5px;
 }
 
-/* VRChat Radial Wheel Overlay */
+/* VRChat Radial Wheel Side Panel */
 .wheel-overlay {
-  position: absolute; right: 16px; bottom: 44px; z-index: 15;
+  position: absolute; right: 10px; top: 50px; bottom: 10px; z-index: 15;
   display: none; flex-direction: column; align-items: center; gap: 8px;
-  background: rgba(11,15,24,.88); backdrop-filter: blur(10px);
-  border: 1px solid rgba(56,189,248,.38); border-radius: 16px; padding: 12px 14px;
-  box-shadow: 0 12px 36px rgba(0,0,0,.55); width: 320px;
+  background: var(--panel);
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 10px;
+  width: 268px; max-width: calc(100% - 20px); overflow-y: auto;
 }
 .wheel-overlay.show { display: flex; }
 .wheel-head {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  font-size: 12px; font-weight: 600; color: #e2e8f0;
+  font-size: 12px; font-weight: 600; color: var(--text);
 }
 .wheel-crumb {
-  font-size: 11px; color: var(--cyan); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
+  font-size: 11.5px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
 }
-.wheel-svg { width: 280px; height: 280px; user-select: none; }
+.wheel-svg { width: 100%; max-width: 236px; height: auto; aspect-ratio: 1 / 1; user-select: none; }
 .wheel-slice { cursor: pointer; transition: filter .12s; }
-.wheel-slice:hover { filter: brightness(1.22); }
+.wheel-slice:hover { filter: brightness(1.18); }
 .wheel-radial-bar {
   width: 100%; display: none; align-items: center; gap: 8px;
-  background: rgba(20,27,40,.9); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 10px;
   font-size: 11px;
 }
 .wheel-radial-bar.show { display: flex; }
-.wheel-radial-bar input[type=range] { flex: 1; accent-color: #22d3ee; }
+.wheel-radial-bar input[type=range] { flex: 1; accent-color: var(--accent); }
 .fx-direct-list {
-  width: 100%; max-height: 290px; overflow-y: auto; display: none; flex-direction: column; gap: 6px;
+  width: 100%; flex: 1; min-height: 0; overflow-y: auto; display: none; flex-direction: column; gap: 6px;
 }
 .fx-direct-list.show { display: flex; }
 .fx-param-card {
-  background: rgba(20,27,40,.85); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px;
 }
-.fx-param-name { font-size: 11.5px; font-weight: 600; color: #e2e8f0; margin-bottom: 5px; word-break: break-all; }
+.fx-param-name { font-size: 11.5px; font-weight: 600; color: var(--text); margin-bottom: 5px; word-break: break-all; }
 .fx-param-vals { display: flex; flex-wrap: wrap; gap: 4px; }
 .fx-val-btn {
-  padding: 2px 8px; font-size: 11px; border-radius: 5px; background: var(--bg);
+  padding: 2px 8px; font-size: 11px; border-radius: 4px; background: var(--bg);
   border: 1px solid var(--border); color: var(--muted); cursor: pointer;
 }
-.fx-val-btn.on { background: rgba(6,182,212,.28); border-color: #22d3ee; color: #fff; font-weight: 700; }
+.fx-val-btn.on { background: rgba(56,189,248,.22); border-color: var(--accent); color: #fff; font-weight: 600; }
 
 .tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--border); }
 .tab-btn {
   background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0;
-  padding: 9px 4px; font-size: 11.5px; color: var(--muted); cursor: pointer;
+  padding: 9px 4px; font-size: 12px; color: var(--muted); cursor: pointer;
 }
-.tab-btn.active { color: #fff; border-bottom-color: var(--cyan); font-weight: 600; }
+.tab-btn.active { color: #fff; border-bottom-color: var(--accent); font-weight: 600; }
 .tab-page { display: none; }
 .tab-page.active { display: block; }
 
-.rank-card {
-  background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
-  padding: 12px; margin-bottom: 10px; text-align: center;
+.rank-row {
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 12px; margin-bottom: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
-.rank-badge {
-  display: inline-block; padding: 4px 14px; border-radius: 999px; font-weight: 700; font-size: 14px;
-  margin-top: 6px;
-}
-.rank-Excellent { background: rgba(34,197,94,.2); color: #4ade80; border: 1px solid rgba(34,197,94,.5); }
-.rank-Good { background: rgba(16,185,129,.2); color: #34d399; border: 1px solid rgba(16,185,129,.5); }
-.rank-Medium { background: rgba(234,179,8,.2); color: #facc15; border: 1px solid rgba(234,179,8,.5); }
-.rank-Poor { background: rgba(249,115,22,.2); color: #fb923c; border: 1px solid rgba(249,115,22,.5); }
-.rank-VeryPoor { background: rgba(239,68,68,.2); color: #f87171; border: 1px solid rgba(239,68,68,.5); }
+.rank-val { font-weight: 700; font-size: 14px; }
+.rank-Excellent { color: #4ade80; }
+.rank-Good { color: #34d399; }
+.rank-Medium { color: #facc15; }
+.rank-Poor { color: #fb923c; }
+.rank-VeryPoor { color: #f87171; }
 
 .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .stat-box {
-  background: var(--panel2); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px;
 }
 .stat-k { font-size: 11px; color: var(--muted); }
-.stat-v { font-size: 14px; font-weight: 700; margin-top: 2px; font-family: Consolas, monospace; }
+.stat-v { font-size: 13.5px; font-weight: 700; margin-top: 2px; font-family: var(--font-mono); }
 
+.tex-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .tex-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .tex-card {
-  background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
   display: flex; flex-direction: column;
 }
-.tex-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: contain; background: #080a0f; display: block; }
+.tex-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: contain; background: var(--bg); display: block; }
 .tex-meta { padding: 6px 8px; font-size: 11px; }
 .tex-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tex-sub { color: var(--muted); font-size: 10px; margin-top: 2px; font-family: Consolas, monospace; }
+.tex-sub { color: var(--muted); font-size: 10.5px; margin-top: 2px; font-family: var(--font-mono); }
 
 .mat-row {
   display: flex; align-items: center; gap: 8px; padding: 7px 8px;
-  background: var(--panel2); border: 1px solid var(--border); border-radius: 7px; margin-bottom: 6px;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 6px;
 }
 .swatch { width: 18px; height: 18px; border-radius: 4px; border: 1px solid rgba(255,255,255,.3); flex-shrink: 0; }
 .bs-group { margin-bottom: 10px; }
-.bs-title { font-weight: 600; color: var(--cyan); margin-bottom: 4px; font-size: 12px; }
+.bs-title { font-weight: 600; color: var(--accent); margin-bottom: 4px; font-size: 12px; }
 .bs-pill {
   display: inline-block; background: var(--panel2); border: 1px solid var(--border);
-  border-radius: 5px; padding: 2px 7px; margin: 2px; font-size: 11px; font-family: Consolas, monospace;
+  border-radius: 4px; padding: 2px 7px; margin: 2px; font-size: 11px; font-family: var(--font-mono);
 }
 .toast {
   position: fixed; right: 16px; bottom: 16px; background: var(--panel2); border: 1px solid var(--accent);
-  color: #fff; padding: 9px 14px; border-radius: 8px; display: none; z-index: 99;
+  color: #fff; padding: 9px 14px; border-radius: var(--radius); display: none; z-index: 99;
 }
 .toast.show { display: block; }
 .toast.err { border-color: var(--err); }
+.drop-mask {
+  position: fixed; inset: 10px; border-radius: var(--radius);
+  background: rgba(15,18,24,.92); border: 2px dashed var(--accent);
+  display: none; align-items: center; justify-content: center;
+  font-size: 16px; font-weight: 600; color: var(--accent); z-index: 999; pointer-events: none;
+}
+.drop-mask.show { display: flex; }
 </style>
 </head>
 <body>
+<div class="drop-mask" id="dropMask">松开鼠标载入 .vrca 模型文件</div>
 <div class="shell">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-dot"></span>
       <span>VRCA 3D Viewer</span>
     </div>
     <div class="top-mid">
       <button class="primary" id="btnOpen">打开 .vrca</button>
-      <div class="file-pill" id="filePill">拖入 .vrca 模型文件到窗口，或点击左侧「打开 .vrca」</div>
+      <div class="file-pill" id="filePill" title="">拖入 .vrca 文件，或点击「打开 .vrca」</div>
     </div>
     <div class="lang-bar" id="langBar">
       <button class="lang-btn" data-lang="zh">中文</button>
@@ -289,15 +308,19 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     <main class="viewport-wrap">
       <canvas id="glCanvas"></canvas>
       <div class="vp-toolbar">
-        <button id="btnResetCam">重置视角</button>
-        <button id="btnModeAuto" class="toggled">自动材质</button>
-        <button id="btnModeToon">强制二次元</button>
-        <button id="btnModePbr">强制 PBR</button>
-        <button id="btnModeClay">白模</button>
-        <button id="btnWire">线框</button>
-        <button id="btnGrid" class="toggled">网格地面</button>
-        <button id="btnSpin">自动旋转</button>
-        <button id="btnShowAll">全部显示</button>
+        <div class="vp-group">
+          <div class="seg-group">
+            <button id="btnModeAuto" class="toggled">自动材质</button>
+            <button id="btnModeToon">强制二次元</button>
+            <button id="btnModePbr">强制 PBR</button>
+            <button id="btnModeClay">白模</button>
+          </div>
+          <button id="btnWire">线框</button>
+          <button id="btnGrid" class="toggled">网格地面</button>
+          <button id="btnSpin">自动旋转</button>
+          <button id="btnResetCam">重置视角</button>
+          <button id="btnShowAll">全部显示</button>
+        </div>
         <button id="btnWheel">轮盘操控 (R)</button>
       </div>
       <div class="wheel-overlay" id="wheelOverlay">
@@ -310,26 +333,26 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         </div>
         <div style="width:100%;display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--muted)">
           <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
-            <input type="checkbox" id="chkBypassGate" checked style="accent-color:#22d3ee" />
+            <input type="checkbox" id="chkBypassGate" checked style="accent-color:var(--accent)" />
             <span>预览直通（忽略锁/隐藏门禁）</span>
           </label>
           <span id="fxDirectCount"></span>
         </div>
         <svg class="wheel-svg" id="wheelSvg" viewBox="-150 -150 300 300"></svg>
         <div class="fx-direct-list" id="fxDirectList"></div>
-        <div id="wheelStatus" style="font-size:11px;color:var(--cyan);width:100%;text-align:center;min-height:15px"></div>
+        <div id="wheelStatus" style="font-size:11px;color:var(--accent);width:100%;text-align:center;min-height:15px"></div>
         <div class="wheel-radial-bar" id="wheelRadialBar">
           <span id="wheelRadialName" style="max-width:95px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
           <input type="range" id="wheelRadialInput" min="0" max="1" step="0.01" value="0" />
-          <span id="wheelRadialVal" style="font-family:Consolas,monospace;width:34px;text-align:right">0%</span>
+          <span id="wheelRadialVal" style="font-family:var(--font-mono);width:34px;text-align:right">0%</span>
         </div>
       </div>
       <div class="vp-empty" id="vpEmpty">
-        <h2>拖入 .vrca 文件立即 3D 预览</h2>
-        <div>纯 Rust 离线解析 · WebGL2 实时渲染 · VRChat 性能评级与贴图导出</div>
+        <h2 id="vpEmptyTitle">拖入 .vrca 文件开始预览</h2>
+        <div class="vp-empty-msg" id="vpEmptyMsg"></div>
+        <button class="primary" id="btnEmptyOpen">打开 .vrca</button>
       </div>
       <div class="vp-loading" id="vpLoading">正在解析 UnityFS 网格与贴图...</div>
-      <div class="vp-hint">左键旋转 · 右键/中键平移 · 滚轮缩放 · 双击重置</div>
     </main>
 
     <aside class="pane right">
@@ -377,6 +400,12 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     else p.reject(new Error(typeof data === "string" ? data : JSON.stringify(data)));
   };
   window.__onIpcEv = (ev, data) => {
+    if (ev === "drag_hover") {
+      document.getElementById("dropMask").classList.toggle("show", !!(data && data.hover));
+    }
+    if (ev === "drop_invalid") {
+      toast(tr("仅支持 .vrca 模型文件"), true);
+    }
     if (ev === "file_dropped" && data && data.path) loadVrca(data.path);
     if (ev === "snapshot_req" && data && data.path && data.out) {
       loadVrca(data.path).then(() => {
@@ -1099,8 +1128,18 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     renderMeshList();
   });
   window.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      document.getElementById("btnOpen").click();
+      return;
+    }
+    if (e.key === "Escape" && wheelOpen) {
+      toggleWheel(false);
+      return;
+    }
     if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
     if (e.key === "r" || e.key === "R") toggleWheel();
+    if (e.key === "f" || e.key === "F") document.getElementById("btnResetCam").click();
   });
 
   function initWheelState(sc) {
@@ -1169,7 +1208,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     for (const p of wheelFxDirectParams) wheelMenuParamSet.add(p.name);
     const unl = sc.wheel.unlocked_sinks_count || 0;
     document.getElementById("fxDirectCount").textContent =
-      (unl > 0 ? ("🔓已解锁" + unl + " · ") : "") + wheelFxDirectParams.length + " FX";
+      (unl > 0 ? (tr("已解锁") + " " + unl + " · ") : "") + wheelFxDirectParams.length + " FX";
   }
 
   function checkFxCond(c, hasUserParamInTrans) {
@@ -1321,7 +1360,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     const menu = wheelMenuMap.get(curId);
     if (!menu) return;
 
-    const crumbs = wheelStack.map(id => (wheelMenuMap.get(id) || {}).name || "Menu");
+    const crumbs = wheelStack.map(id => (wheelMenuMap.get(id) || {}).name || tr("菜单"));
     document.getElementById("wheelCrumb").textContent = crumbs.join(" / ");
 
     const ctrls = (menu.controls || []).slice(0, 8);
@@ -1360,15 +1399,15 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       const cx = Math.cos(am) * midR;
       const cy = Math.sin(am) * midR;
       const iconUrl = c.icon_id ? wheelTexUrlMap.get(c.icon_id) : "";
-      const label = (c.name || c.parameter || "Item").replace(/<[^>]*>/g, "").slice(0, 10) + (isSub ? " ›" : "");
+      const rawLabel = (c.name || c.parameter || tr("项目")).replace(/<[^>]*>/g, "") + (isSub ? " ›" : "");
 
       out += `<g class="wheel-slice" data-wheel-act="slice" data-idx="${i}">`;
       out += `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${isOn ? 2.0 : 1}"/>`;
       if (iconUrl) {
         out += `<image href="${iconUrl}" x="${(cx - 14).toFixed(1)}" y="${(cy - 20).toFixed(1)}" width="28" height="28" preserveAspectRatio="xMidYMid meet" style="pointer-events:none"/>`;
-        out += `<text x="${cx.toFixed(1)}" y="${(cy + 19).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="9.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}" style="pointer-events:none">${esc(label)}</text>`;
+        out += `<text class="wheel-lbl" x="${cx.toFixed(1)}" y="${(cy + 19).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="9.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}" style="pointer-events:none">${esc(rawLabel)}</text>`;
       } else {
-        out += `<text x="${cx.toFixed(1)}" y="${(cy + 3).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="10.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}" style="pointer-events:none">${esc(label)}</text>`;
+        out += `<text class="wheel-lbl" x="${cx.toFixed(1)}" y="${(cy + 3).toFixed(1)}" fill="${isOn ? '#fff' : '#cbd5e1'}" font-size="10.5" text-anchor="middle" font-weight="${isOn ? '700' : '500'}" style="pointer-events:none">${esc(rawLabel)}</text>`;
       }
       out += `</g>`;
     }
@@ -1377,9 +1416,17 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     const canBack = wheelStack.length > 1;
     out += `<g class="wheel-slice" data-wheel-act="back">`;
     out += `<circle cx="0" cy="0" r="${rIn - 3}" fill="${canBack ? '#1e293b' : '#0f172a'}" stroke="rgba(56,189,248,0.55)" stroke-width="1.6"/>`;
-    out += `<text x="0" y="4" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle" style="pointer-events:none">${canBack ? '← 返回' : '关闭'}</text>`;
+    out += `<text x="0" y="4" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle" style="pointer-events:none">${esc(tr(canBack ? '← 返回' : '关闭'))}</text>`;
     out += `</g>`;
     svg.innerHTML = out;
+    const maxW = Math.max(46, (2 * Math.PI * ((R + rIn) * 0.52)) / Math.max(4, n) - 8);
+    svg.querySelectorAll("text.wheel-lbl").forEach(el => {
+      let s = el.textContent || "";
+      while (s.length > 1 && el.getComputedTextLength() > maxW) {
+        s = s.slice(0, -1);
+        el.textContent = s + "…";
+      }
+    });
   }
 
   window.__wheelBack = () => {
@@ -1432,26 +1479,48 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   };
 
   // Load VRCA
-  document.getElementById("btnOpen").onclick = async () => {
+  let lastAttemptedPath = "";
+  async function pickAndLoad() {
     const r = await ipcCall("pick_vrca");
     if (r && r.path) loadVrca(r.path);
+  }
+  document.getElementById("btnOpen").onclick = pickAndLoad;
+  document.getElementById("btnEmptyOpen").onclick = () => {
+    if (lastAttemptedPath && document.getElementById("vpEmpty").classList.contains("is-error")) {
+      loadVrca(lastAttemptedPath);
+    } else {
+      pickAndLoad();
+    }
   };
 
   async function loadVrca(path) {
+    lastAttemptedPath = path;
+    const emptyEl = document.getElementById("vpEmpty");
+    const emptyTitle = document.getElementById("vpEmptyTitle");
+    const emptyMsg = document.getElementById("vpEmptyMsg");
+    const emptyBtn = document.getElementById("btnEmptyOpen");
+    const pill = document.getElementById("filePill");
     document.getElementById("vpLoading").classList.add("show");
-    document.getElementById("filePill").textContent = path;
+    pill.textContent = path;
+    pill.title = path;
     try {
       scene = await ipcCall("load_vrca", { path });
       selectedNodeId = "";
       selectedMeshSet = new Set();
       buildHierarchyData(scene);
       initWheelState(scene);
-      document.getElementById("vpEmpty").style.display = "none";
+      emptyEl.classList.remove("is-error");
+      emptyEl.style.display = "none";
       uploadSceneToGpu(scene);
       renderMeshList();
       renderInspector();
-      toast("载入完成：" + scene.avatar_name + " (" + scene.elapsed_ms + " ms)");
+      toast(tr("载入完成：") + scene.avatar_name + " (" + scene.elapsed_ms + " ms)");
     } catch (e) {
+      emptyEl.classList.add("is-error");
+      emptyEl.style.display = "flex";
+      emptyTitle.textContent = tr("模型解析失败");
+      emptyMsg.textContent = e.message || String(e);
+      emptyBtn.textContent = tr("重试");
       toast(e.message, true);
     } finally {
       document.getElementById("vpLoading").classList.remove("show");
@@ -1589,7 +1658,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
         ? '<span class="vis-gutter" title="' + (anyVis ? '点击隐藏' : '点击显示') + '" onclick="event.stopPropagation();window.__togNode(\'' + esc(id) + '\')">' + (anyVis ? EYE_ON : EYE_OFF) + '</span>'
         : '<span class="vis-gutter"></span>';
       let guides = '';
-      const dClamped = Math.min(depth, 16);
+      const dClamped = Math.min(depth, 8);
       for (let g = 0; g < dClamped; g++) guides += '<span class="tree-guide"></span>';
       const arrow = hasKids
         ? '<span class="tree-arrow" onclick="event.stopPropagation();window.__togExp(\'' + esc(id) + '\')">' + (isExp ? '▼' : '▶') + '</span>'
@@ -1659,10 +1728,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     const s = scene.stats;
     const rankCls = "rank-" + s.pc_rank.replace(/\s+/g, "");
     document.getElementById("tab-stats").innerHTML =
-      '<div class="rank-card">' +
-      '<div style="color:var(--muted);font-size:11px">VRChat PC 性能估算评级</div>' +
-      '<div class="rank-badge ' + rankCls + '">' + esc(s.pc_rank) + '</div>' +
-      '<div style="color:var(--muted);font-size:11px;margin-top:6px">' + esc(scene.unity_version) + ' · ' + scene.elapsed_ms + ' ms</div>' +
+      '<div class="rank-row">' +
+      '<div><div style="color:var(--muted);font-size:11px">VRChat PC 性能估算评级</div>' +
+      '<div style="color:var(--muted);font-size:11px;margin-top:2px">' + esc(scene.unity_version) + ' · ' + scene.elapsed_ms + ' ms</div></div>' +
+      '<div class="rank-val ' + rankCls + '">' + esc(s.pc_rank) + '</div>' +
       '</div>' +
       '<div class="stat-grid">' +
       '<div class="stat-box"><div class="stat-k">三角面数</div><div class="stat-v">' + s.triangles.toLocaleString() + '</div></div>' +
@@ -1679,17 +1748,22 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 
     const texEl = document.getElementById("tab-textures");
     if (!scene.textures.length) {
-      texEl.innerHTML = '<div style="color:var(--muted);padding:12px">未检测到贴图。</div>';
+      texEl.innerHTML = '<div style="color:var(--muted);padding:12px">暂无贴图。</div>';
     } else {
-      texEl.innerHTML = '<div class="tex-grid">' + scene.textures.map(t =>
+      texEl.innerHTML =
+        '<div class="tex-bar"><span style="color:var(--muted);font-size:11.5px">' + scene.textures.length + '</span>' +
+        '<button id="btnExpAllTex" style="padding:4px 9px;font-size:11.5px">全部导出 PNG</button></div>' +
+        '<div class="tex-grid">' + scene.textures.map(t =>
         '<div class="tex-card">' +
-        (t.data_url ? '<img src="' + t.data_url + '" alt="" />' : '<div style="aspect-ratio:1/1;background:#080a0f"></div>') +
+        (t.data_url ? '<img src="' + t.data_url + '" alt="" />' : '<div style="aspect-ratio:1/1;background:var(--bg)"></div>') +
         '<div class="tex-meta">' +
         '<div class="tex-name" title="' + esc(t.name) + '">' + esc(t.name || t.id) + '</div>' +
         '<div class="tex-sub">' + t.width + '×' + t.height + ' · ' + esc(t.format) + '</div>' +
         '<button style="width:100%;margin-top:5px;padding:3px 6px;font-size:11px" onclick="window.__expTex(\'' + esc(t.id) + '\',\'' + esc(t.name || 'tex') + '\')">导出 PNG</button>' +
         '</div></div>'
       ).join("") + '</div>';
+      const btnAll = document.getElementById("btnExpAllTex");
+      if (btnAll) btnAll.onclick = window.__expAllTex;
     }
 
     const matEl = document.getElementById("tab-materials");
@@ -1710,18 +1784,38 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   window.__expTex = async (id, name) => {
     try {
       const r = await ipcCall("export_texture", { id, name });
-      if (r && !r.cancelled) toast("已导出 PNG (" + r.width + "×" + r.height + ")");
+      if (r && !r.cancelled) toast(tr("已导出 PNG") + " (" + r.width + "×" + r.height + ")");
+    } catch (e) { toast(e.message, true); }
+  };
+  window.__expAllTex = async () => {
+    if (!scene || !scene.textures || !scene.textures.length) return;
+    try {
+      const items = scene.textures.map(t => ({ id: String(t.id), name: t.name || String(t.id) }));
+      const r = await ipcCall("export_all_textures", { items });
+      if (r && !r.cancelled) {
+        toast(tr("已导出贴图：") + r.exported + (r.failed ? (" / " + tr("失败") + " " + r.failed) : ""));
+      }
     } catch (e) { toast(e.message, true); }
   };
 
   // 4-Language Live Switcher (ZH / EN / JA / KO)
   const DICT = {
     "打开 .vrca": { en: "Open .vrca", ja: ".vrca を開く", ko: ".vrca 열기" },
-    "拖入 .vrca 模型文件到窗口，或点击左侧「打开 .vrca」": {
-      en: "Drop a .vrca file here, or click Open .vrca",
+    "松开鼠标载入 .vrca 模型文件": { en: "Drop .vrca avatar file here", ja: ".vrca ファイルをドロップして読込", ko: ".vrca 파일을 여기에 놓으세요" },
+    "仅支持 .vrca 模型文件": { en: "Only .vrca files are supported", ja: ".vrca ファイルのみ対応しています", ko: ".vrca 파일만 지원합니다" },
+    "拖入 .vrca 文件，或点击「打开 .vrca」": {
+      en: "Drop a .vrca file, or click Open .vrca",
       ja: ".vrca をドロップ、または「.vrca を開く」をクリック",
       ko: ".vrca 파일을 드롭하거나 「.vrca 열기」를 클릭하세요"
     },
+    "拖入 .vrca 文件开始预览": {
+      en: "Drop a .vrca file to preview",
+      ja: ".vrca をドロップしてプレビュー開始",
+      ko: ".vrca 파일을 드롭해 미리보기 시작"
+    },
+    "模型解析失败": { en: "Failed to parse avatar", ja: "モデルの解析に失敗しました", ko: "모델 파싱 실패" },
+    "重试": { en: "Retry", ja: "再試行", ko: "다시 시도" },
+    "未选中物体": { en: "No selection", ja: "未選択", ko: "선택 없음" },
     "场景层级": { en: "Hierarchy", ja: "ヒエラルキー", ko: "계층 구조" },
     "搜索节点 / 网格名称...": { en: "Search hierarchy / meshes...", ja: "ノード・メッシュを検索...", ko: "노드 / 메시 검색..." },
     "全部节点": { en: "All", ja: "すべて", ko: "전체" },
@@ -1744,28 +1838,26 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     "全部显示": { en: "Show All", ja: "全表示", ko: "모두 표시" },
     "轮盘操控 (R)": { en: "Wheel (R)", ja: "ホイール (R)", ko: "휠 조작 (R)" },
     "重置": { en: "Reset", ja: "リセット", ko: "초기화" },
-    "👁 显示": { en: "👁 On", ja: "👁 表示", ko: "👁 표시" },
-    "✕ 隐藏": { en: "✕ Off", ja: "✕ 非表示", ko: "✕ 숨김" },
-    "拖入 .vrca 文件立即 3D 预览": {
-      en: "Drop a .vrca File for Instant 3D Preview",
-      ja: ".vrca をドロップして即座に 3D プレビュー",
-      ko: ".vrca 파일을 드롭해 즉시 3D 미리보기"
-    },
-    "纯 Rust 离线解析 · WebGL2 实时渲染 · VRChat 性能评级与贴图导出": {
-      en: "Pure Rust Offline Parser · WebGL2 Viewport · VRChat Rank & Texture Export",
-      ja: "Pure Rust オフライン解析 · WebGL2 描画 · VRChat ランク＆テクスチャ書出",
-      ko: "Pure Rust 오프라인 파싱 · WebGL2 렌더링 · VRChat 성능 등급 및 텍스처 내보내기"
-    },
+    "← 返回": { en: "← Back", ja: "← 戻る", ko: "← 뒤로" },
+    "关闭": { en: "Close", ja: "閉じる", ko: "닫기" },
+    "菜单": { en: "Menu", ja: "メニュー", ko: "메뉴" },
+    "项目": { en: "Item", ja: "項目", ko: "항목" },
+    "已解锁": { en: "Unlocked", ja: "解除済", ko: "잠금해제" },
+    "开": { en: "On", ja: "オン", ko: "켜짐" },
+    "关": { en: "Off", ja: "オフ", ko: "꺼짐" },
+    "未检测到控制网格显隐的 FX 参数。": { en: "No mesh-toggling FX parameters detected.", ja: "メッシュ表示切替用の FX パラメータがありません。", ko: "메시 표시를 제어하는 FX 파라미터가 없습니다." },
+    "该模型未包含 VRChat 表情轮盘 (VRCExpressionsMenu)": { en: "No VRChat Expression Menu found in this avatar.", ja: "VRChat 表情メニューが含まれていません。", ko: "이 아바타에는 VRChat 표정 메뉴가 없습니다." },
+    "已重置轮盘参数为默认值": { en: "Wheel parameters reset to defaults", ja: "ホイールパラメータを初期化しました", ko: "휠 파라미터를 기본값으로 초기화했습니다" },
+    "载入完成：": { en: "Loaded: ", ja: "読込完了: ", ko: "로드 완료: " },
+    "已导出 PNG": { en: "Exported PNG", ja: "PNG 保存完了", ko: "PNG 내보내기 완료" },
+    "已导出贴图：": { en: "Exported textures: ", ja: "書出テクスチャ数: ", ko: "내보낸 텍스처: " },
+    "失败": { en: "failed", ja: "失敗", ko: "실패" },
+    "(无主贴图)": { en: "(No main texture)", ja: "(メインテクスチャなし)", ko: "(메인 텍스처 없음)" },
     "正在解析 UnityFS 网格与贴图...": { en: "Parsing UnityFS meshes & textures...", ja: "UnityFS メッシュとテクスチャを解析中...", ko: "UnityFS 메시 및 텍스처 분석 중..." },
-    "左键旋转 · 右键/中键平移 · 滚轮缩放 · 双击重置": {
-      en: "LMB Orbit · RMB/MMB Pan · Wheel Zoom · Double-Click Reset",
-      ja: "左ドラッグ回転 · 右/中ドラッグ移動 · ホイール拡大縮小 · ダブルクリックでリセット",
-      ko: "좌클릭 회전 · 우/중클릭 이동 · 휠 확대/축소 · 더블클릭 초기화"
-    },
     "体检": { en: "Stats", ja: "診断", ko: "진단" },
     "贴图": { en: "Textures", ja: "テクスチャ", ko: "텍스처" },
     "材质": { en: "Materials", ja: "マテリアル", ko: "머티리얼" },
-    "变形键": { en: "Shapes", ja: "シェイプ", ko: "블렌드쉐입" },
+    "变形键": { en: "BlendShapes", ja: "シェイプキー", ko: "블렌드쉐입" },
     "载入 .vrca 后显示 VRChat 性能评级与统计。": { en: "Load a .vrca to view VRChat PC performance stats.", ja: ".vrca を開くと VRChat 性能統計を表示します。", ko: ".vrca를 열면 VRChat 성능 통계를 표시합니다." },
     "暂无贴图。": { en: "No textures.", ja: "テクスチャなし。", ko: "텍스처 없음." },
     "暂无材质。": { en: "No materials.", ja: "マテリアルなし。", ko: "머티리얼 없음." },
@@ -1778,24 +1870,22 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     "材质槽 / 材质": { en: "Mat Slots / Unique", ja: "スロット / マテリアル", ko: "슬롯 / 머티리얼" },
     "贴图数 / 显存": { en: "Textures / VRAM", ja: "テクスチャ / VRAM", ko: "텍스처 / VRAM" },
     "骨骼 / 节点": { en: "Transforms", ja: "ボーン / ノード", ko: "본 / 노드" },
-    "变形键": { en: "BlendShapes", ja: "シェイプキー", ko: "블렌드쉐입" },
     "压缩包大小": { en: "Bundle Size", ja: "ファイルサイズ", ko: "번들 크기" },
     "解压后大小": { en: "Uncompressed", ja: "展開後サイズ", ko: "압축 해제 크기" },
     "导出 PNG": { en: "Export PNG", ja: "PNG 保存", ko: "PNG 내보내기" },
-    "显": { en: "On", ja: "表", ko: "켜짐" },
-    "隐": { en: "Off", ja: "隠", ko: "숨김" }
+    "全部导出 PNG": { en: "Export All PNG", ja: "すべて PNG 保存", ko: "모두 PNG 내보내기" }
   };
 
   function detectLang() {
     try {
-      const s = localStorage.getItem("vrca_viewer_lang");
+      const s = localStorage.getItem("vrc_tools_lang") || localStorage.getItem("vrca_viewer_lang");
       if (s && ["zh","en","ja","ko"].includes(s)) return s;
     } catch (e) {}
-    const n = (navigator.language || "en").toLowerCase();
-    if (n.startsWith("zh")) return "zh";
+    const n = (navigator.language || "zh").toLowerCase();
+    if (n.startsWith("en")) return "en";
     if (n.startsWith("ja")) return "ja";
     if (n.startsWith("ko")) return "ko";
-    return "en";
+    return "zh";
   }
   let curLang = detectLang(), trBusy = false;
   function tr(raw) {
@@ -1812,8 +1902,11 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       while ((node = w.nextNode())) {
         const p = node.parentElement;
         if (!p || p.tagName === "SCRIPT" || p.tagName === "STYLE" || (p.closest && p.closest("#langBar"))) continue;
-        if (node._zh === undefined) node._zh = node.nodeValue;
+        if (node._zh === undefined || (node._trVal !== undefined && node.nodeValue !== node._trVal && node.nodeValue !== node._zh)) {
+          node._zh = node.nodeValue;
+        }
         const nv = curLang === "zh" ? node._zh : tr(node._zh);
+        node._trVal = nv;
         if (node.nodeValue !== nv) node.nodeValue = nv;
       }
       root.querySelectorAll("input[placeholder]").forEach(el => {
@@ -1824,10 +1917,13 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     } finally { trBusy = false; }
   }
   function setLang(l) {
+    if (!["zh","en","ja","ko"].includes(l)) return;
     curLang = l;
-    try { localStorage.setItem("vrca_viewer_lang", l); } catch (e) {}
+    try { localStorage.setItem("vrc_tools_lang", l); } catch (e) {}
     document.querySelectorAll("#langBar .lang-btn").forEach(b => b.classList.toggle("active", b.dataset.lang === l));
+    document.documentElement.lang = l === "zh" ? "zh-CN" : l;
     applyI18n(document.body);
+    if (wheelOpen) renderWheel();
   }
   document.querySelectorAll("#langBar .lang-btn").forEach(b => b.onclick = () => setLang(b.dataset.lang));
   let queued = false;

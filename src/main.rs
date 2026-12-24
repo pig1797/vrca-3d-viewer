@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod scene_extract;
 mod serialized_file;
 mod sink_slicer;
@@ -23,6 +25,7 @@ use wry::WebViewBuilder;
 #[derive(Debug)]
 enum UserEvent {
     EvalJs(String),
+    SetTitle(String),
     Quit,
 }
 
@@ -34,20 +37,22 @@ struct IpcReq {
     payload: Value,
 }
 
-fn hide_console() {
+fn attach_parent_console_if_cli() {
     #[cfg(windows)]
     unsafe {
         #[link(name = "kernel32")]
         extern "system" {
-            fn FreeConsole() -> i32;
+            fn AttachConsole(dw_process_id: u32) -> i32;
         }
-        FreeConsole();
+        const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 4 && args[1] == "--snapshot" {
+        attach_parent_console_if_cli();
         if let Err(e) = run_gui(Some(args[2].clone()), Some(args[3].clone())) {
             eprintln!("Snapshot 失败: {e}");
             std::process::exit(1);
@@ -55,11 +60,11 @@ fn main() {
         std::process::exit(0);
     }
     if args.len() > 1 && args[1].starts_with("--") {
+        attach_parent_console_if_cli();
         let code = run_cli(&args[1..]);
         std::process::exit(code);
     }
     let initial_file = args.get(1).cloned().filter(|p| Path::new(p).exists());
-    hide_console();
     if let Err(e) = run_gui(initial_file, None) {
         eprintln!("GUI 启动失败: {e}");
         std::process::exit(1);
@@ -261,9 +266,9 @@ fn run_gui(initial_file: Option<String>, snapshot_out: Option<String>) -> Result
     let current_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
 
     let window = WindowBuilder::new()
-        .with_title("VRCA 3D Viewer · 眠川")
+        .with_title("VRCA 3D Viewer")
         .with_inner_size(LogicalSize::new(1340.0, 840.0))
-        .with_min_inner_size(LogicalSize::new(980.0, 640.0))
+        .with_min_inner_size(LogicalSize::new(1080.0, 640.0))
         .build(&event_loop)
         .map_err(|e| format!("创建窗口失败: {e}"))?;
 
@@ -272,20 +277,33 @@ fn run_gui(initial_file: Option<String>, snapshot_out: Option<String>) -> Result
     let p_drop = proxy.clone();
     let webview = WebViewBuilder::new()
         .with_html(ui_html::INDEX_HTML)
+        .with_background_color((15, 18, 24, 255))
         .with_drag_drop_handler(move |ev| {
-            if let wry::DragDropEvent::Drop { paths, .. } = ev {
-                if let Some(first) = paths.iter().find(|p| {
-                    p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("vrca"))
-                        .unwrap_or(false)
-                }) {
-                    push_event(
-                        &p_drop,
-                        "file_dropped",
-                        json!({ "path": first.display().to_string() }),
-                    );
+            match ev {
+                wry::DragDropEvent::Enter { .. } => {
+                    push_event(&p_drop, "drag_hover", json!({ "hover": true }));
                 }
+                wry::DragDropEvent::Leave => {
+                    push_event(&p_drop, "drag_hover", json!({ "hover": false }));
+                }
+                wry::DragDropEvent::Drop { paths, .. } => {
+                    push_event(&p_drop, "drag_hover", json!({ "hover": false }));
+                    if let Some(first) = paths.iter().find(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("vrca"))
+                            .unwrap_or(false)
+                    }) {
+                        push_event(
+                            &p_drop,
+                            "file_dropped",
+                            json!({ "path": first.display().to_string() }),
+                        );
+                    } else if !paths.is_empty() {
+                        push_event(&p_drop, "drop_invalid", json!({}));
+                    }
+                }
+                _ => {}
             }
             true
         })
@@ -310,7 +328,7 @@ fn run_gui(initial_file: Option<String>, snapshot_out: Option<String>) -> Result
                     let _ = proxy_c.send_event(UserEvent::Quit);
                     return;
                 }
-                match handle_ipc(&req.cmd, req.payload, &cur_c) {
+                match handle_ipc(&req.cmd, req.payload, &cur_c, &proxy_c) {
                     Ok(v) => push_response(&proxy_c, req.id, true, v),
                     Err(e) => push_response(&proxy_c, req.id, false, Value::String(e)),
                 }
@@ -341,6 +359,9 @@ fn run_gui(initial_file: Option<String>, snapshot_out: Option<String>) -> Result
             Event::UserEvent(UserEvent::EvalJs(js)) => {
                 let _ = webview.evaluate_script(&js);
             }
+            Event::UserEvent(UserEvent::SetTitle(title)) => {
+                window.set_title(&title);
+            }
             Event::UserEvent(UserEvent::Quit) => {
                 *control_flow = ControlFlow::Exit;
             }
@@ -353,6 +374,7 @@ fn handle_ipc(
     cmd: &str,
     payload: Value,
     current_path: &Arc<Mutex<Option<PathBuf>>>,
+    proxy: &EventLoopProxy<UserEvent>,
 ) -> Result<Value, String> {
     match cmd {
         "pick_vrca" => {
@@ -374,10 +396,69 @@ fn handle_ipc(
                 return Err(format!("文件不存在: {p_str}"));
             }
             let scene = scene_extract::extract_avatar_scene(&p)?;
+            let fname = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&scene.avatar_name);
+            let _ = proxy.send_event(UserEvent::SetTitle(format!(
+                "{fname} — VRCA 3D Viewer"
+            )));
             if let Ok(mut g) = current_path.lock() {
                 *g = Some(p);
             }
             serde_json::to_value(&scene).map_err(|e| format!("序列化场景失败: {e}"))
+        }
+        "export_all_textures" => {
+            let vrca = current_path
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .ok_or_else(|| "请先载入 .vrca 文件。".to_string())?;
+            let items = payload
+                .get("items")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| "贴图列表为空。".to_string())?;
+            let Some(dir) = rfd::FileDialog::new()
+                .set_title("选择全部贴图导出目录")
+                .pick_folder()
+            else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            let mut exported = 0usize;
+            let mut failed = 0usize;
+            for (idx, it) in items.iter().enumerate() {
+                let Some(tex_id) = it.get("id").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()) else {
+                    failed += 1;
+                    continue;
+                };
+                let name = it.get("name").and_then(|v| v.as_str()).unwrap_or("texture");
+                let safe: String = name
+                    .chars()
+                    .map(|c| match c {
+                        '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                        _ => c,
+                    })
+                    .collect();
+                let stem = if safe.trim().is_empty() {
+                    format!("tex_{idx}")
+                } else {
+                    safe
+                };
+                let mut out = dir.join(format!("{stem}.png"));
+                if out.exists() {
+                    out = dir.join(format!("{stem}_{idx}.png"));
+                }
+                match scene_extract::export_texture_png(&vrca, tex_id, &out) {
+                    Ok(_) => exported += 1,
+                    Err(_) => failed += 1,
+                }
+            }
+            Ok(json!({
+                "cancelled": false,
+                "dir": dir.display().to_string(),
+                "exported": exported,
+                "failed": failed
+            }))
         }
         "export_texture" => {
             let tex_id = payload
